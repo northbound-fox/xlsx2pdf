@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.coverage
+
+# 本地工具产物（含本机路径日志）
+.workbuddy/
+转换日志.txt
+
+# 生成的 PDF 与临时文件
+*_PDF/
+*.tmp
+*.stamp.tmp.pdf
+xlsx2pdf_ns_*/
+lo_profile_*/
+.fuse_hidden*
+
+# 编辑器/系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
