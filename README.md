@@ -158,21 +158,21 @@ Excel（和 WPS）每次保存都会把公式结果缓存在 xlsx 里。LibreOff
 > **2026-11 修复**：WPS 写的 `=EVALUATE(Dn)` 是**数组公式**（`<f t="array">`），
 > openpyxl 读出来不是字符串而是 `ArrayFormula` 对象。旧代码只认 `str`，
 > 于是这类单元格的缓存值**整批被漏掉**，回填等于没生效——
-> 表现就是"缓存回填明明开着，附表2-3 仍然 25 页全是 `#NAME?`"。
-> 现已按 `.text` 取出公式文本，同一份文件实测回填 463 个单元格，`#NAME?` 归零。
+> 表现就是"缓存回填明明开着，部分工作表仍然整页都是 `#NAME?`"。
+> 现已按 `.text` 取出公式文本，缓存值回填恢复生效，`#NAME?` 归零。
 
-效果（实测你的验工计价表，`附表2-3` 的 E 列全部是 `{=EVALUATE(Dn)}`）：
+效果示例（某份含 `{=EVALUATE(Dn)}` 公式列的工作表）：
 
 | 阶段 | 结果 |
 |---|---|
-| 修复前 | 25 页、每页 E 列若干单元格全是 `#NAME?`，回填提示为空（等于没跑） |
-| 修复后 | 463 个单元格全部换成缓存值，`#NAME?` 归零，数值与 Excel 显示一致 |
+| 修复前 | 公式列所在页面大量显示 `#NAME?`，回填提示为空（数组公式被漏掉） |
+| 修复后 | 该表示例回填 463 个单元格，`#NAME?` 归零，数值与 Excel 显示一致 |
 
 回填发生时终端会明确告知：
 
 ```
 提示：有 463 个单元格的公式 LibreOffice 无法计算，已用 Excel 保存的结果替代：
-    - 附表2-3                    463 个
+    - 明细表                      463 个
 ```
 
 注意：回填后这些单元格在 PDF 里是**静态数值**，不再随公式联动——但 PDF 本来就是静态的，
@@ -182,14 +182,14 @@ Excel（和 WPS）每次保存都会把公式结果缓存在 xlsx 里。LibreOff
 
 ```
 注意：以下工作表的 PDF 中含有 Excel 错误值：
-    - 附表2-3                第1页 #NAME?
+    - 明细表                  第1页 #NAME?
 ```
 
 ### 治本建议
 
 `EVALUATE` 这类公式只在 WPS 里成立，换 Excel 打开同样报错。如果这份表还要发给别人用，
-建议把 E 列的 `=EVALUATE(D6)` 直接改成 `=D6`（D 列本来就是数字，结果完全等价），
-一劳永逸地消除兼容问题。
+建议把 `=EVALUATE(D6)` 改成直接引用或等价的常规公式（例如被引用单元格本身就是所需结果时，
+改为 `=D6`），一劳永逸地消除兼容问题。
 
 ## 版面继承规则
 
@@ -240,7 +240,7 @@ WPS 生成的 `.xlsx` 常见以下差异，旧版本直接交给 LibreOffice 时
   / 私有区字符的 Wingdings 用法保持不动；
 - 导出后审计 PDF：检查 Type3 字体、未嵌入字体、缺少 ToUnicode 的字体并汇总提示。
 
-实测一份 WPS 生成的验工计价样本：36 处字体名完成规范化（12 处无名 Bold 条目补
+实测一份 WPS 生成的报表样本：36 处字体名完成规范化（12 处无名 Bold 条目补
 `SimSun`、23 处 `宋体`→`SimSun`、1 处 `黑体`→`SimHei`），6 个 `=EVALUATE(...)` /
 依赖公式单元格用缓存值正确回填，输出 PDF 只剩嵌入良好的 TrueType 字体，
 `#NAME?` 归零，无 Type3 告警。
@@ -279,7 +279,7 @@ python xlsx2pdf.py 表.xlsx --skip-hidden --skip-empty
 输入可以直接是文件夹（默认不递归，`--recursive` 递归子目录）：
 
 ```bash
-python xlsx2pdf.py "D:\计价表\第六期" --recursive --report "D:\计价表\报告"
+python xlsx2pdf.py "D:\报表\2026-12" --recursive --report "D:\报表\报告"
 ```
 
 - 自动只挑 `.xlsx/.xlsm/.xls`，跳过 `~$` 开头的 Office 临时/锁定文件，重复路径去重；
@@ -319,7 +319,7 @@ python xlsx2pdf.py 报表.xlsx --header "{file} · 内部资料" \
     "font_map": {"Calibri": "Arial"}
   },
   "sheet_overrides": {
-    "附表2-3": {"paper": "a3", "landscape": "force", "margin": 1.2},
+    "明细表": {"paper": "a3", "landscape": "force", "margin": 1.2},
     "封面": {"fit": "none", "center": true}
   }
 }
