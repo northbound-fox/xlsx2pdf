@@ -42,6 +42,7 @@ xlsx2pdf.py —— 把 Excel 工作簿按工作表拆分导出为 PDF，再合�
 """
 
 import argparse
+import datetime as _datetime
 import io
 import json
 import os
@@ -53,6 +54,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 
@@ -72,7 +74,7 @@ try:
     from . import __version__, wps_fonts as _wps_fonts
 except ImportError:  # 兼容直接按脚本路径运行
     import wps_fonts as _wps_fonts
-    __version__ = "1.2.0"
+    __version__ = "1.3.0"
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 EXPORTER = PACKAGE_DIR / "lo_export.py"
@@ -157,6 +159,167 @@ def wait_port(port, timeout=60.0):
     return False
 
 
+def upgrade_xls_to_xlsx(soffice, src, timeout=300):
+    """用独立 LibreOffice 把老格式 .xls 临时另存为 .xlsx，返回 (xlsx 路径, 临时目录)。"""
+    workdir = Path(tempfile.mkdtemp(prefix="xlsx2pdf_xls_"))
+    profile = Path(tempfile.mkdtemp(prefix="lo_xls_profile_"))
+    target = workdir / (src.stem + ".xlsx")
+    cmd = [
+        soffice, "--headless", "--invisible", "--nologo", "--nodefault",
+        "--norestore", "--nofirststartwizard",
+        "-env:UserInstallation=%s" % profile.as_uri(),
+        "--convert-to", "xlsx", "--outdir", str(workdir), str(src),
+    ]
+    try:
+        subprocess.run(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=max(30, min(int(timeout), 600)), check=False,
+        )
+    except subprocess.TimeoutExpired:
+        shutil.rmtree(profile, ignore_errors=True)
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise SystemExit("把 .xls 转为临时 .xlsx 超时：%s" % src)
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
+    if not target.is_file():
+        candidates = sorted(workdir.glob("*.xlsx"))
+        if candidates:
+            target = candidates[0]
+    if not target.is_file():
+        shutil.rmtree(workdir, ignore_errors=True)
+        raise SystemExit(
+            "无法将 .xls 另存为 .xlsx（文件可能已加密或损坏）：%s" % src
+        )
+    return target, workdir
+
+
+def start_shared_soffice(soffice=None, timeout=90.0):
+    """启动一个可跨多个工作簿复用的 LibreOffice 实例，返回 (proc, port, profile)。"""
+    soffice = soffice or find_soffice()
+    profile = Path(tempfile.mkdtemp(prefix="lo_shared_profile_"))
+    port = free_port()
+    cmd = [
+        soffice, "--headless", "--invisible", "--nologo", "--nodefault",
+        "--norestore", "--nofirststartwizard",
+        "-env:UserInstallation=%s" % profile.as_uri(),
+        "--accept=socket,host=127.0.0.1,port=%d;urp;StarOffice.ComponentContext" % port,
+    ]
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+    )
+    if not wait_port(port, timeout=timeout):
+        stop_shared_soffice(proc, profile)
+        raise SystemExit("共享 LibreOffice 启动超时（端口 %d 未就绪）。" % port)
+    return proc, port, profile
+
+
+def stop_shared_soffice(proc, profile=None):
+    if proc is not None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=15)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    if profile:
+        shutil.rmtree(profile, ignore_errors=True)
+
+
+def parse_page_range(spec, total):
+    """解析 1 起始的页码范围（如 "1-3,5"、"-2"、"3-"），返回 0 起始页索引列表。"""
+    total = int(total)
+    text = str(spec or "").strip()
+    if not text:
+        return list(range(total))
+    if total <= 0:
+        raise ValueError("PDF 没有页面")
+    chosen = []
+    seen = set()
+    tokens = [t.strip() for t in re.split(r"[,，]", text) if t.strip()]
+    if not tokens:
+        raise ValueError("页码表达式为空")
+    for tok in tokens:
+        match = re.fullmatch(r"(\d*)\s*-\s*(\d*)", tok)
+        if match:
+            if not match.group(1) and not match.group(2):
+                raise ValueError("无效页码范围：%s" % spec)
+            a = int(match.group(1) or 1)
+            b = int(match.group(2) or total)
+            if a > b:
+                a, b = b, a
+            a = max(1, a)
+            b = min(total, b)
+            for p in range(a, b + 1):
+                if p not in seen:
+                    seen.add(p)
+                    chosen.append(p - 1)
+        elif tok.isdigit():
+            p = int(tok)
+            if 1 <= p <= total and p not in seen:
+                seen.add(p)
+                chosen.append(p - 1)
+        else:
+            raise ValueError("无效页码范围：%s" % spec)
+    if not chosen:
+        raise ValueError("页码范围 %r 超出 PDF 总页数 %d" % (spec, total))
+    return chosen
+
+
+def trim_pdf_pages(pdf_path, spec):
+    """按页码范围裁剪单表 PDF（就地覆盖）；返回保留页数。"""
+    from pypdf import PdfReader, PdfWriter
+
+    reader = PdfReader(str(pdf_path))
+    total = len(reader.pages)
+    indices = parse_page_range(spec, total)
+    if indices == list(range(total)):
+        return total
+    writer = PdfWriter()
+    for i in indices:
+        writer.add_page(reader.pages[i])
+    try:
+        if reader.metadata:
+            writer.add_metadata({
+                str(k): str(v) for k, v in reader.metadata.items() if v is not None
+            })
+    except Exception:
+        pass
+    tmp = str(pdf_path) + ".pages.tmp.pdf"
+    with open(tmp, "wb") as fh:
+        writer.write(fh)
+    try:
+        writer.close()
+    except Exception:
+        pass
+    os.replace(tmp, str(pdf_path))
+    return len(indices)
+
+
+def apply_page_ranges(args, items):
+    """对每个成功导出的分表 PDF 应用全局 / 分表覆盖的 page_range。"""
+    overrides = getattr(args, "sheet_overrides", None) or {}
+    default_spec = getattr(args, "page_range", None)
+    for item in items:
+        if not item.get("pdf") or not os.path.exists(item["pdf"]):
+            continue
+        patch = overrides.get(item["sheet"]) if isinstance(overrides, dict) else None
+        spec = patch.get("page_range") if isinstance(patch, dict) else None
+        if not spec:
+            spec = default_spec
+        if not spec:
+            continue
+        try:
+            kept = trim_pdf_pages(item["pdf"], spec)
+            item["bytes"] = os.path.getsize(item["pdf"])
+            item["page_range"] = spec
+            print("  [页码] %s 保留 %d 页（范围 %s）" % (item["sheet"], kept, spec))
+        except Exception as exc:  # noqa: BLE001
+            item["pdf"] = None
+            item["error"] = "页码范围处理失败：%s" % exc
+
+
 # --------------------------------------------------------------------------- #
 # 源文件预读（只读，不修改源文件）
 # --------------------------------------------------------------------------- #
@@ -179,6 +342,25 @@ def _formula_text(value):
     if isinstance(text, str) and text.startswith("="):
         return text
     return None
+
+
+def _excel_serial(value):
+    """把 openpyxl 读出的日期/时间缓存值换算为 Excel 序列数，保留单元格日期格式。"""
+    if isinstance(value, _datetime.datetime):
+        if value.tzinfo is not None:
+            value = value.replace(tzinfo=None)
+        delta = value - _datetime.datetime(1899, 12, 30)
+        return delta.days + (delta.seconds + delta.microseconds / 1e6) / 86400.0
+    if isinstance(value, _datetime.date):
+        return float((value - _datetime.date(1899, 12, 30)).days)
+    if isinstance(value, _datetime.time):
+        if value.tzinfo is not None:
+            value = value.replace(tzinfo=None)
+        return (value.hour * 3600 + value.minute * 60 + value.second
+                + value.microsecond / 1e6) / 86400.0
+    if isinstance(value, _datetime.timedelta):
+        return value.total_seconds() / 86400.0
+    raise TypeError("不支持的时间类型：%r" % (type(value),))
 
 
 def analyze_source(src):
@@ -234,6 +416,11 @@ def analyze_source(src):
                         items.append([cell.row - 1, cell.column - 1, bool(cached), "b"])
                     elif isinstance(cached, (int, float)):
                         items.append([cell.row - 1, cell.column - 1, float(cached), "n"])
+                    elif isinstance(cached, (
+                        _datetime.datetime, _datetime.date, _datetime.time, _datetime.timedelta,
+                    )):
+                        items.append([cell.row - 1, cell.column - 1,
+                                      float(_excel_serial(cached)), "n"])
                     elif isinstance(cached, str):
                         if cached.strip() in ERROR_LITERALS:
                             continue
@@ -429,6 +616,7 @@ def has_stamp_options(args):
         or getattr(args, "footer", None)
         or getattr(args, "page_number", False)
         or getattr(args, "watermark", None)
+        or getattr(args, "watermark_image", None)
     )
 
 
@@ -436,8 +624,8 @@ def ensure_stamp_lib():
     mod = _load_pymupdf()
     if mod is None:
         raise SystemExit(
-            "使用 --header / --footer / --page-number / --watermark 需要可选依赖 pymupdf：\n"
-            "  pip install pymupdf"
+            "使用 --header / --footer / --page-number / --watermark / --watermark-image "
+            "需要可选依赖 pymupdf：\n  pip install pymupdf"
         )
     return mod
 
@@ -451,10 +639,46 @@ def format_stamp_text(tpl, page, pages, file_label):
     )
 
 
+def _faded_image_pixmap(fitz, image_path, opacity):
+    """读取图片为 RGBA Pixmap 并按 opacity 统一衰减 alpha。"""
+    try:
+        pix = fitz.Pixmap(str(image_path))
+        if pix.colorspace != fitz.csRGB:
+            pix = fitz.Pixmap(fitz.csRGB, pix)
+    except Exception as exc:  # noqa: BLE001
+        raise SystemExit("无法读取水印图片：%s（%s）" % (image_path, exc))
+    w, h = pix.width, pix.height
+    alpha_max = max(0, min(255, int(round(255 * float(opacity)))))
+    if pix.alpha:
+        samples = bytearray(pix.samples)
+        samples[3::4] = bytes(
+            min(255, int(v * alpha_max / 255)) for v in pix.samples[3::4]
+        )
+        return fitz.Pixmap(fitz.csRGB, w, h, bytes(samples), True)
+    data = pix.samples
+    if pix.n != 3:
+        raise SystemExit("水印图片颜色空间不受支持：%s" % image_path)
+    out = bytearray(w * h * 4)
+    out[0::4] = data[0::3]
+    out[1::4] = data[1::3]
+    out[2::4] = data[2::3]
+    out[3::4] = bytes([alpha_max]) * (w * h)
+    return fitz.Pixmap(fitz.csRGB, w, h, bytes(out), True)
+
+
 def stamp_pdf(pdf_path, header=None, footer=None, page_number=False,
-              watermark=None, opacity=0.12, angle=45, file_label=""):
-    """在 PDF 每页叠加页眉、页脚、页码与斜向文字水印（就地保存）。"""
+              watermark=None, opacity=0.12, angle=45, file_label="",
+              watermark_image=None, image_opacity=0.15, image_scale=0.4):
+    """在 PDF 每页叠加页眉、页脚、页码、斜向文字水印与居中图片水印（就地保存）。"""
     fitz = ensure_stamp_lib()
+    image_path = None
+    if watermark_image:
+        image_path = Path(watermark_image).expanduser()
+        if not image_path.is_file():
+            raise SystemExit("找不到水印图片：%s" % image_path)
+    image_pix = None
+    if image_path is not None:
+        image_pix = _faded_image_pixmap(fitz, image_path, image_opacity)
     pdf_path = str(pdf_path)
     doc = fitz.open(pdf_path)
     try:
@@ -464,6 +688,22 @@ def stamp_pdf(pdf_path, header=None, footer=None, page_number=False,
 
         for idx, page in enumerate(doc, start=1):
             w, h = page.rect.width, page.rect.height
+            if image_pix is not None:
+                try:
+                    scale = max(0.05, min(1.0, float(image_scale)))
+                except Exception:
+                    scale = 0.4
+                rw = w * scale
+                rh = rw * image_pix.height / float(image_pix.width or 1)
+                if rh > h * 0.85:
+                    rh = h * 0.85
+                    rw = rh * image_pix.width / float(image_pix.height or 1)
+                x0 = (w - rw) / 2.0
+                y0 = (h - rh) / 2.0
+                page.insert_image(
+                    fitz.Rect(x0, y0, x0 + rw, y0 + rh),
+                    pixmap=image_pix, overlay=True, keep_proportion=True,
+                )
             if watermark:
                 wm = format_stamp_text(watermark, idx, total, file_label)
                 unit = font.text_length(wm, 1) or 1
@@ -539,6 +779,9 @@ def enhance_outputs(args, merged_path, items):
         opacity=getattr(args, "watermark_opacity", 0.12),
         angle=getattr(args, "watermark_angle", 45),
         file_label=label,
+        watermark_image=getattr(args, "watermark_image", None),
+        image_opacity=getattr(args, "watermark_image_opacity", 0.15),
+        image_scale=getattr(args, "watermark_image_scale", 0.4),
     )
     if merged_path is not None and os.path.exists(str(merged_path)):
         stamp_pdf(str(merged_path), **opts)
@@ -565,11 +808,14 @@ CONFIG_OPTION_KEYS = {
     "keep_temp", "jobs", "timeout", "sheets", "exclude_sheets",
     "font_map", "no_font_fix", "strict_fonts", "recursive",
     "header", "footer", "page_number", "watermark",
-    "watermark_opacity", "watermark_angle", "no_split", "log_file",
+    "watermark_opacity", "watermark_angle", "watermark_image",
+    "watermark_image_opacity", "watermark_image_scale",
+    "no_split", "log_file", "page_range", "upgrade_xls",
+    "reuse_soffice", "soffice_port",
 }
 SHEET_OVERRIDE_KEYS = (
     "fit", "scale", "paper", "landscape", "margin", "center",
-    "no_header_footer",
+    "no_header_footer", "page_range",
 )
 
 
@@ -902,6 +1148,20 @@ def build_parser():
                    help="水印不透明度 0~1（默认 0.12）")
     p.add_argument("--watermark-angle", type=float, default=45.0,
                    help="水印旋转角度（默认 45）")
+    p.add_argument("--watermark-image", default=None,
+                   help="居中图片/Logo 水印路径（PNG/JPG，需 pymupdf）")
+    p.add_argument("--watermark-image-opacity", type=float, default=0.15,
+                   help="图片水印不透明度 0~1（默认 0.15）")
+    p.add_argument("--watermark-image-scale", type=float, default=0.4,
+                   help="图片水印宽度占页宽比例 0.05~1（默认 0.4）")
+    p.add_argument("--page-range", default=None,
+                   help="每个工作表导出后保留的页码范围，如 1-3,5 / -2 / 3-（可被分表覆盖）")
+    p.add_argument("--upgrade-xls", action="store_true",
+                   help="老格式 .xls 先自动另存为临时 .xlsx，再启用字体规范化与公式缓存回填")
+    p.add_argument("--reuse-soffice", action="store_true",
+                   help="多个文件时复用同一个 LibreOffice 实例（自动单路串行，减少重复启动开销）")
+    p.add_argument("--soffice-port", type=int, default=None,
+                   help="连接外部已启动的 LibreOffice 监听端口（不自动启动/关闭，单路串行）")
     p.add_argument("--config", default=None,
                    help="读取 JSON 配置文件（options 默认值 + sheet_overrides 分表页面覆盖）")
     p.add_argument(
@@ -972,8 +1232,29 @@ def run_one(args):
     print("引擎: %s" % soffice)
     print("源文件: %s" % src)
 
+    # 加密的 OOXML 工作簿是 OLE 复合文档而不是 zip，这里提前给出明确提示
+    if src.suffix.lower() in (".xlsx", ".xlsm") and not zipfile.is_zipfile(src):
+        print("无法读取：%s" % src)
+        print("  该 .xlsx/.xlsm 不是标准 zip 压缩包，可能设置了打开密码（加密）或文件已损坏。")
+        print("  当前不支持自动解密：请先用 WPS/Excel 打开并另存为无密码的 .xlsx 后再试。")
+        print("  （如源文件其实是老格式 .xls 仅扩展名写错，可重命名为 .xls 并加 --upgrade-xls）")
+        return 1
+
+    export_src = src
+    upgrade_dir = None
+    if src.suffix.lower() == ".xls":
+        if getattr(args, "upgrade_xls", False):
+            print("检测到 .xls 老格式：先由 LibreOffice 另存为临时 .xlsx，以启用字体规范化与公式缓存回填…")
+            export_src, upgrade_dir = upgrade_xls_to_xlsx(
+                soffice, src, getattr(args, "timeout", 1800)
+            )
+            print("  临时 .xlsx：%s" % export_src)
+        else:
+            print("提示：源文件是老格式 .xls：可尝试转换，但无法自动规范化字体/回填公式缓存；")
+            print("  建议加 --upgrade-xls 自动先转临时 .xlsx，或先在 WPS/Excel 中另存为 .xlsx。")
+
     # 一次读取：打印标题行设置 + Excel 已算好的公式缓存值 + 符号字体误用单元格
-    header_info, cache_map, font_overrides = analyze_source(src)
+    header_info, cache_map, font_overrides = analyze_source(export_src)
     if args.no_cache_fallback:
         cache_map = {}
 
@@ -1005,8 +1286,6 @@ def run_one(args):
             except Exception:
                 pass
 
-    profile = Path(tempfile.mkdtemp(prefix="lo_profile_"))
-    port = free_port()
     json_out = workdir / "_result.json"
     cache_path = workdir / "_cache.json"
     if cache_map:
@@ -1042,30 +1321,44 @@ def run_one(args):
         except Exception:
             sheet_overrides_path = None
 
-    cmd = [
-        soffice,
-        "--headless",
-        "--invisible",
-        "--nologo",
-        "--nodefault",
-        "--norestore",
-        "--nofirststartwizard",
-        "-env:UserInstallation=%s" % profile.as_uri(),
-        "--accept=socket,host=127.0.0.1,port=%d;urp;StarOffice.ComponentContext" % port,
-    ]
-    proc = subprocess.Popen(
-        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True
-    )
+    shared_port = getattr(args, "soffice_port", None)
+    if shared_port:
+        port = int(shared_port)
+        profile = None
+        proc = None
+        if not wait_port(port, timeout=15.0):
+            if upgrade_dir:
+                shutil.rmtree(upgrade_dir, ignore_errors=True)
+            print("无法连接共享 LibreOffice 端口 %d。请确认已启动：" % port)
+            print("  soffice --headless --accept=\"socket,host=127.0.0.1,port=%d;urp;StarOffice.ComponentContext\"" % port)
+            return 1
+    else:
+        profile = Path(tempfile.mkdtemp(prefix="lo_profile_"))
+        port = free_port()
+        cmd = [
+            soffice,
+            "--headless",
+            "--invisible",
+            "--nologo",
+            "--nodefault",
+            "--norestore",
+            "--nofirststartwizard",
+            "-env:UserInstallation=%s" % profile.as_uri(),
+            "--accept=socket,host=127.0.0.1,port=%d;urp;StarOffice.ComponentContext" % port,
+        ]
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True
+        )
 
     try:
-        if not wait_port(port):
+        if proc is not None and not wait_port(port):
             raise SystemExit("LibreOffice 启动超时（端口 %d 未就绪）。" % port)
 
         export_cmd = [
             lo_python,
             str(EXPORTER),
             "--port", str(port),
-            "--input", str(src),
+            "--input", str(export_src),
             "--outdir", str(workdir),
             "--sheets", args.sheets,
             "--fit", args.fit,
@@ -1074,6 +1367,8 @@ def run_one(args):
             "--landscape", args.landscape,
             "--json-out", str(json_out),
         ]
+        if shared_port:
+            export_cmd.append("--shared-server")
         if cache_path is not None:
             export_cmd += ["--cache-file", str(cache_path)]
         if font_overrides_path is not None:
@@ -1119,6 +1414,7 @@ def run_one(args):
         if rc != 0:
             raise SystemExit("导出失败（退出码 %s），请检查上面的错误信息。" % rc)
         items = data.get("results", [])
+        apply_page_ranges(args, items)
         ok = [i for i in items if i.get("pdf")]
         failed = [i for i in items if not i.get("pdf")]
         print("导出完成：成功 %d 张，失败 %d 张" % (len(ok), len(failed)))
@@ -1259,7 +1555,10 @@ def run_one(args):
             stamp_pdf(str(out), header=args.header, footer=args.footer,
                       page_number=bool(args.page_number), watermark=args.watermark,
                       opacity=args.watermark_opacity, angle=args.watermark_angle,
-                      file_label=src.stem)
+                      file_label=src.stem,
+                      watermark_image=getattr(args, "watermark_image", None),
+                      image_opacity=getattr(args, "watermark_image_opacity", 0.15),
+                      image_scale=getattr(args, "watermark_image_scale", 0.4))
             stamped.append(str(out))
             if not args.no_split:
                 for item in items:
@@ -1269,7 +1568,10 @@ def run_one(args):
                                   watermark=args.watermark,
                                   opacity=args.watermark_opacity,
                                   angle=args.watermark_angle,
-                                  file_label=src.stem)
+                                  file_label=src.stem,
+                                  watermark_image=getattr(args, "watermark_image", None),
+                                  image_opacity=getattr(args, "watermark_image_opacity", 0.15),
+                                  image_scale=getattr(args, "watermark_image_scale", 0.4))
                         stamped.append(item["pdf"])
             size_mb = out.stat().st_size / 1024 / 1024
 
@@ -1303,14 +1605,15 @@ def run_one(args):
             open_path(out)
         return 1 if (args.strict_fonts and font_audit) else 0
     finally:
-        try:
-            proc.terminate()
-            proc.wait(timeout=15)
-        except Exception:
+        if proc is not None:
             try:
-                proc.kill()
+                proc.terminate()
+                proc.wait(timeout=15)
             except Exception:
-                pass
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
         if not args.keep_temp:
             if auto_workdir:
                 # 纯临时目录：整体删除
@@ -1329,7 +1632,10 @@ def run_one(args):
                             f.unlink()
                         except Exception:
                             pass
-        shutil.rmtree(profile, ignore_errors=True)
+        if profile:
+            shutil.rmtree(profile, ignore_errors=True)
+        if upgrade_dir:
+            shutil.rmtree(upgrade_dir, ignore_errors=True)
 
 
 def install_tee(log_path):
@@ -1764,45 +2070,68 @@ def main(argv=None):
         print("提示：多个文件共用 --outdir 时，已按 <outdir>/<文件名>/ 分子目录存放，"
               "避免分表 PDF 互相覆盖。")
 
+    if getattr(args, "reuse_soffice", False) or getattr(args, "soffice_port", None):
+        if args.jobs and args.jobs > 1:
+            print("提示：--reuse-soffice / --soffice-port 共用单个 LibreOffice 实例，已改为单路顺序转换。")
+        args.jobs = 1
+
     jobs = resolve_jobs(args.jobs, len(files), bool(args.output))
     if jobs > 1:
         return run_parallel(args, files, jobs)
 
-    rc = 0
-    started = time.time()
-    for idx, path in enumerate(files, start=1):
-        if len(files) > 1:
-            print("\n========== 第 %d/%d 个文件 ==========" % (idx, len(files)))
-        args.input = path
-        saved_outdir = args.outdir
-        saved_report = args.report
-        extra_outdir = per_file_outdir(args, path, len(files) > 1)
-        if extra_outdir:
-            args.outdir = extra_outdir
-        extra_report = report_path_for(args, path, len(files) > 1)
-        if extra_report:
-            args.report = extra_report
+    # --reuse-soffice：多文件共用同一个常驻 LibreOffice，省去每个文件重复启动
+    shared_proc = None
+    shared_profile = None
+    orig_port = getattr(args, "soffice_port", None)
+    if len(files) > 1 and getattr(args, "reuse_soffice", False) and not orig_port:
+        print("启动共享 LibreOffice 实例（--reuse-soffice）…")
         try:
-            result = run_one(args)
+            shared_proc, shared_port, shared_profile = start_shared_soffice()
+            args.soffice_port = shared_port
         except SystemExit as exc:
             print(exc)
-            result = 1
-        except KeyboardInterrupt:
-            print("\n已取消。")
-            return 130
-        except Exception as exc:  # noqa: BLE001 - 单个文件出错不应中断整批
-            print("处理失败：%s: %s" % (type(exc).__name__, exc))
-            result = 1
-        finally:
-            args.outdir = saved_outdir
-            args.report = saved_report
-        if result:
-            rc = result
-    if len(files) > 1:
-        print("\n全部完成：%d 个文件，用时 %.1f 秒，%s"
-              % (len(files), time.time() - started,
-                 "全部成功" if rc == 0 else "有文件失败"))
-    return rc
+            return 1
+
+    rc = 0
+    started = time.time()
+    try:
+        for idx, path in enumerate(files, start=1):
+            if len(files) > 1:
+                print("\n========== 第 %d/%d 个文件 ==========" % (idx, len(files)))
+            args.input = path
+            saved_outdir = args.outdir
+            saved_report = args.report
+            extra_outdir = per_file_outdir(args, path, len(files) > 1)
+            if extra_outdir:
+                args.outdir = extra_outdir
+            extra_report = report_path_for(args, path, len(files) > 1)
+            if extra_report:
+                args.report = extra_report
+            try:
+                result = run_one(args)
+            except SystemExit as exc:
+                print(exc)
+                result = 1
+            except KeyboardInterrupt:
+                print("\n已取消。")
+                return 130
+            except Exception as exc:  # noqa: BLE001 - 单个文件出错不应中断整批
+                print("处理失败：%s: %s" % (type(exc).__name__, exc))
+                result = 1
+            finally:
+                args.outdir = saved_outdir
+                args.report = saved_report
+            if result:
+                rc = result
+        if len(files) > 1:
+            print("\n全部完成：%d 个文件，用时 %.1f 秒，%s"
+                  % (len(files), time.time() - started,
+                     "全部成功" if rc == 0 else "有文件失败"))
+        return rc
+    finally:
+        if shared_proc is not None or shared_profile is not None:
+            stop_shared_soffice(shared_proc, shared_profile)
+            args.soffice_port = orig_port
 
 
 class Xlsx2PdfError(RuntimeError):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "northbound-xlsx2pdf"
-version = "1.2.0"
+version = "1.3.0"
 description = "Convert Excel workbooks to PDF per worksheet with WPS/CJK font fixes, merging, batch conversion and reports (LibreOffice + pypdf)."
 readme = "README_EN.md"
 requires-python = ">=3.8"
@@ -40,7 +40,7 @@ dependencies = [
 
 [project.optional-dependencies]
 stamp = ["pymupdf>=1.24"]
-dev = ["build", "twine", "setuptools>=77.0"]
+dev = ["build", "twine", "setuptools>=77.0", "ruff", "pip-audit"]
 
 [project.scripts]
 xlsx2pdf = "northbound_xlsx2pdf.cli:main"
@@ -54,3 +54,19 @@ Releases = "https://github.com/northbound-fox/xlsx2pdf/releases"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.ruff]
+target-version = "py38"
+line-length = 120
+extend-exclude = [".workbuddy", "dist", "build"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"xlsx2pdf.py" = ["E402"]
+"_lo_export.py" = ["E402", "F401", "F403"]
+"_wps_fonts.py" = ["E402", "F401", "F403"]
+"tests/*" = ["E402"]
+"scripts/benchmark.py" = ["E402"]

@@ -75,7 +75,7 @@ def _make_test_workbook(path):
     ws["B1"] = "数值"
     ws["B2"] = 123.45
 
-    empty = wb.create_sheet("空表")
+    wb.create_sheet("空表")
     hidden = wb.create_sheet("隐藏表")
     hidden["A1"] = "隐藏内容"
     hidden.sheet_state = "hidden"
@@ -124,6 +124,19 @@ class FontLogicTests(unittest.TestCase):
             _wps_fonts.parse_font_map(["仿宋_GB2312=仿宋", "bad", "A=B=C"]),
             {"仿宋_GB2312": "仿宋", "A": "B=C"},
         )
+
+    def test_excel_serial_for_cached_dates(self):
+        import datetime as dt
+
+        self.assertEqual(xlsx2pdf._excel_serial(dt.date(1899, 12, 30)), 0.0)
+        self.assertEqual(xlsx2pdf._excel_serial(dt.date(1900, 1, 1)), 2.0)
+        self.assertEqual(xlsx2pdf._excel_serial(dt.time(12, 0)), 0.5)
+        self.assertAlmostEqual(
+            xlsx2pdf._excel_serial(dt.datetime(2026, 12, 18, 6, 0)), 46374.25, places=6
+        )
+        self.assertAlmostEqual(xlsx2pdf._excel_serial(dt.timedelta(hours=36)), 1.5)
+        aware = dt.datetime(2026, 12, 18, 6, 0, tzinfo=dt.timezone.utc)
+        self.assertAlmostEqual(xlsx2pdf._excel_serial(aware), 46374.25, places=6)
 
 
 class RewriteFontsTests(unittest.TestCase):
@@ -240,6 +253,33 @@ class SheetSelectorTests(unittest.TestCase):
         self.assertEqual(invalid, [])
         self.assertEqual(excluded, {"明细", "汇总"})
 
+    def test_page_range_parsing_and_trim(self):
+        self.assertEqual(xlsx2pdf.parse_page_range("1-3,5", 5), [0, 1, 2, 4])
+        self.assertEqual(xlsx2pdf.parse_page_range("-2", 5), [0, 1])
+        self.assertEqual(xlsx2pdf.parse_page_range("4-", 5), [3, 4])
+        self.assertEqual(xlsx2pdf.parse_page_range("3-9,1", 4), [2, 3, 0])
+        self.assertEqual(xlsx2pdf.parse_page_range("", 3), [0, 1, 2])
+        with self.assertRaises(ValueError):
+            xlsx2pdf.parse_page_range("9", 3)
+        with self.assertRaises(ValueError):
+            xlsx2pdf.parse_page_range("abc", 3)
+        if HAS_DEPS:
+            import tempfile
+            from pypdf import PdfReader, PdfWriter
+
+            tmp = Path(tempfile.mkdtemp(prefix="xlsx2pdf_pages_"))
+            try:
+                pdf = tmp / "sample.pdf"
+                writer = PdfWriter()
+                for _ in range(4):
+                    writer.add_blank_page(width=200, height=200)
+                with open(pdf, "wb") as fh:
+                    writer.write(fh)
+                self.assertEqual(xlsx2pdf.trim_pdf_pages(pdf, "2-3,4"), 3)
+                self.assertEqual(len(PdfReader(str(pdf)).pages), 3)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+
     def test_apply_sheet_overrides(self):
         import argparse
         from northbound_xlsx2pdf import lo_export as _lo_export
@@ -270,10 +310,12 @@ class FeatureUnitTests(unittest.TestCase):
                         "skip_hidden": True,
                         "font-map": {"宋体": "SimSun"},
                         "sheets": ["封面", 2],
+                        "page_range": "1-2",
+                        "upgrade_xls": True,
                         "next_tick": 1,
                     },
                     "sheet_overrides": {
-                        "明细": {"paper": "a3", "landscape": "force", "bad": 1},
+                        "明细": {"paper": "a3", "landscape": "force", "page_range": "2-3", "bad": 1},
                         "无覆盖": {},
                     },
                 }, fh, ensure_ascii=False)
@@ -281,9 +323,12 @@ class FeatureUnitTests(unittest.TestCase):
             self.assertTrue(defaults["skip_hidden"])
             self.assertEqual(defaults["font_map"], ["宋体=SimSun"])
             self.assertEqual(defaults["sheets"], "封面,2")
+            self.assertEqual(defaults["page_range"], "1-2")
+            self.assertTrue(defaults["upgrade_xls"])
             self.assertNotIn("next_tick", defaults)
             self.assertEqual(
-                overrides, {"明细": {"paper": "a3", "landscape": "force"}}
+                overrides,
+                {"明细": {"paper": "a3", "landscape": "force", "page_range": "2-3"}},
             )
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -318,6 +363,10 @@ class FeatureUnitTests(unittest.TestCase):
             "skip-empty": True,
             "font_map": {"宋体": "SimSun"},
             "margin": 1.5,
+            "page_range": "1-2",
+            "watermark_image": "logo.png",
+            "upgrade_xls": True,
+            "reuse_soffice": True,
             "header": None,
             "center": False,
         })
@@ -330,6 +379,10 @@ class FeatureUnitTests(unittest.TestCase):
         self.assertIn("宋体=SimSun", argv)
         self.assertIn("--margin", argv)
         self.assertIn("1.5", argv)
+        self.assertIn("--page-range", argv)
+        self.assertIn("--watermark-image", argv)
+        self.assertIn("--upgrade-xls", argv)
+        self.assertIn("--reuse-soffice", argv)
         self.assertNotIn("--header", argv)
         self.assertNotIn("--center", argv)
         with self.assertRaises(ValueError):
@@ -388,6 +441,8 @@ class EndToEndTests(unittest.TestCase):
             "--sheets", "1-4", "--exclude-sheets", "2", "--skip-hidden", "--skip-empty",
             "--header", "{file} 内部资料", "--footer", "项目部",
             "--page-number", "--watermark", "内部资料 禁止外传",
+            "--watermark-image", str(ROOT / "docs" / "demo.png"),
+            "--watermark-image-opacity", "0.06", "--watermark-image-scale", "0.3",
             "--report", report,
         )
         self.assertEqual(proc.returncode, 0, proc.stdout)
@@ -436,6 +491,7 @@ class EndToEndTests(unittest.TestCase):
             doc = pymupdf.open(str(merged))
             self.assertGreaterEqual(len(doc.get_toc()), 1)
             self.assertIn("内部资料 禁止外传", doc[0].get_text())
+            self.assertGreaterEqual(len(doc[0].get_images()), 1)
             doc.close()
         except ImportError:
             pass

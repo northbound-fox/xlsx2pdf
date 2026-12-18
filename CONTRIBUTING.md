@@ -32,12 +32,16 @@ scripts/build_release.py   builds the portable release zip
 
 ## Before opening a PR
 
-1. Run `python -m unittest discover -s tests -v` (all tests should pass or skip for missing optional deps).
-2. Add tests for new behavior, especially font/XML rewriting and formula cache cases.
-3. Avoid adding heavy runtime dependencies. Optional features must be optional extras (see
+1. Run `ruff check src tests scripts xlsx2pdf.py _lo_export.py _wps_fonts.py` and
+   `pip-audit -r requirements.txt`.
+2. Run `python -m unittest discover -s tests -v` (all tests should pass or skip for missing optional deps).
+3. Add tests for new behavior, especially font/XML rewriting, formula cache and page-range cases.
+4. Avoid adding heavy runtime dependencies. Optional features must be optional extras (see
    `pyproject.toml` and the AGPL note for PyMuPDF).
-4. Keep source files UTF-8; `拖入Excel转PDF.bat` **must stay GBK encoded** (Windows cmd compatibility).
-5. Do not commit generated PDFs, `dist/`, local logs (`转换日志.txt`) or personal file paths.
+5. Keep source files UTF-8; `拖入Excel转PDF.bat` **must stay GBK encoded** (Windows cmd compatibility).
+6. Do not commit generated PDFs, `dist/`, local logs (`转换日志.txt`) or personal file paths.
+7. Before releasing, follow [docs/RELEASING.md](docs/RELEASING.md) (`scripts/build_release.py`,
+   `scripts/verify_pypi.py`, `scripts/benchmark.py`).
 
 ## Reporting issues
 

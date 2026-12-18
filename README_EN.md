@@ -1,6 +1,7 @@
 # xlsx2pdf
 
 [![CI](https://github.com/northbound-fox/xlsx2pdf/actions/workflows/ci.yml/badge.svg)](https://github.com/northbound-fox/xlsx2pdf/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/northbound-xlsx2pdf.svg)](https://pypi.org/project/northbound-xlsx2pdf/)
 [![Release](https://img.shields.io/github/v/release/northbound-fox/xlsx2pdf)](https://github.com/northbound-fox/xlsx2pdf/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.8%2B-blue.svg)](pyproject.toml)
@@ -56,49 +57,36 @@ xlsx2pdf solves this workflow end to end:
 
 ## Installation
 
-### 1. pip from GitHub (works today)
+### 1. PyPI (recommended)
 
 ```bash
-pip install "northbound-xlsx2pdf @ git+https://github.com/northbound-fox/xlsx2pdf.git"
-# with optional page-number / watermark support (PyMuPDF, AGPL-3.0):
-pip install "northbound-xlsx2pdf[stamp] @ git+https://github.com/northbound-fox/xlsx2pdf.git"
+pip install northbound-xlsx2pdf
+# optional page numbers / text or image watermark (PyMuPDF, AGPL-3.0):
+pip install "northbound-xlsx2pdf[stamp]"
 ```
 
-### 2. Wheel / source archive from GitHub Releases
+The distribution name is **`northbound-xlsx2pdf`** (the name `xlsx2pdf` is already used by
+another PyPI project). The import package is `northbound_xlsx2pdf`; the command-line executable
+remains `xlsx2pdf`.
 
-Download `northbound_xlsx2pdf-<version>-py3-none-any.whl` (or the portable `.zip`) from
-[Releases](https://github.com/northbound-fox/xlsx2pdf/releases/latest):
+### 2. Portable zip (Windows non-technical users)
+
+Download the Release `.zip`, extract it, double-click `拖入Excel转PDF.bat`, drag Excel files
+into the window and press Enter. The first run installs `pypdf` and `openpyxl` automatically.
+Python 3.8+ and LibreOffice are still required on the machine.
+
+### 3. Docker (GHCR core & full images)
 
 ```bash
-pip install northbound_xlsx2pdf-1.2.0-py3-none-any.whl
-# optional stamps:
-pip install pymupdf
+docker run --rm -v "$PWD:/work" ghcr.io/northbound-fox/xlsx2pdf:latest /work/report.xlsx
+# full image includes optional PyMuPDF (AGPL-3.0) for stamps:
+docker run --rm -v "$PWD:/work" ghcr.io/northbound-fox/xlsx2pdf:latest-full \
+    /work/report.xlsx --page-number --watermark "Internal"
 ```
 
-> The PyPI project is named **`northbound-xlsx2pdf`** (the name `xlsx2pdf` is already used by
-> another PyPI project), so once published install with `pip install northbound-xlsx2pdf`.
-> The import package is `northbound_xlsx2pdf`; the command-line executable remains `xlsx2pdf`.
+Or build locally: `docker build -t xlsx2pdf .` / `docker build --build-arg INSTALL_STAMP=1 -t xlsx2pdf:full .`.
 
-### 3. Docker
-
-The Dockerfile bundles Debian LibreOffice Calc, CJK fonts (`fonts-noto-cjk`, `fonts-wqy-microhei`)
-and the package. Core build stays on MIT/permissive dependencies:
-
-```bash
-docker build -t xlsx2pdf .
-docker run --rm -v "$PWD:/work" xlsx2pdf /work/report.xlsx
-
-# Build with optional page numbers / watermark support (adds PyMuPDF, AGPL-3.0):
-docker build --build-arg INSTALL_STAMP=1 -t xlsx2pdf:full .
-docker run --rm -v "$PWD:/work" xlsx2pdf:full /work/report.xlsx --page-number --watermark "Internal"
-```
-
-### 4. Portable zip / source checkout
-
-- **Windows non-technical users**: download the Release `.zip`, extract it, double-click
-  `拖入Excel转PDF.bat`, drag Excel files into the window and press Enter. The first run installs
-  `pypdf` and `openpyxl` automatically.
-- **From source**:
+### 4. From source
 
 ```bash
 git clone https://github.com/northbound-fox/xlsx2pdf.git
@@ -131,6 +119,21 @@ xlsx2pdf report.xlsx --header "{file} · Internal" --footer "Finance" \
 
 # Quality gate: non-zero exit if PDF font audit finds risks
 xlsx2pdf report.xlsx --strict-fonts --report quality.json
+
+# Legacy .xls: convert to temporary .xlsx first (enables font fixes + cache fallback)
+xlsx2pdf legacy.xls --upgrade-xls
+
+# Per-sheet page range (applied after export, before merge)
+xlsx2pdf report.xlsx --page-range 1-2
+
+# Image/logo watermark (needs PyMuPDF)
+xlsx2pdf report.xlsx --watermark-image logo.png \
+    --watermark-image-opacity 0.12 --watermark-image-scale 0.3
+
+# Reuse one LibreOffice instance across multiple workbooks
+xlsx2pdf reports-dir --reuse-soffice
+# or connect to an existing headless listener
+xlsx2pdf report.xlsx --soffice-port 2002
 ```
 
 Default output:
@@ -203,11 +206,18 @@ xlsx2pdf report.xlsx --config report.json -o final.pdf --report quality.json
 pip install -r requirements.txt
 pip install build twine
 python -m unittest discover -s tests -v
-python scripts/build_release.py v1.2.0        # portable zip in dist/
+python scripts/build_release.py v1.3.0        # portable zip in dist/
+python scripts/benchmark.py --copies 4       # performance comparison
+python scripts/verify_pypi.py 1.3.0        # clean-venv verification from PyPI
 python -m build                               # sdist + wheel in dist/
 ```
 
 End-to-end tests automatically skip when LibreOffice, `openpyxl` or `pypdf` is unavailable.
+
+## Contributing & docs
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [SECURITY.md](SECURITY.md)
+- [ROADMAP.md](ROADMAP.md) · [Comparison](docs/COMPARISON.md) · [Releasing](docs/RELEASING.md)
 
 ## License
 

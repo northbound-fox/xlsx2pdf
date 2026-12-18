@@ -1,6 +1,7 @@
 # xlsx2pdf —— Excel 按工作表拆分导出 PDF 并合并
 
 [![CI](https://github.com/northbound-fox/xlsx2pdf/actions/workflows/ci.yml/badge.svg)](https://github.com/northbound-fox/xlsx2pdf/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/northbound-xlsx2pdf.svg)](https://pypi.org/project/northbound-xlsx2pdf/)
 [![Release](https://img.shields.io/github/v/release/northbound-fox/xlsx2pdf)](https://github.com/northbound-fox/xlsx2pdf/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.8%2B-blue.svg)](pyproject.toml)
@@ -12,38 +13,45 @@
 
 ![xlsx2pdf 导出示例](docs/demo.png)
 
-## 下载免安装压缩包（推荐普通用户）
+## 安装
+
+### PyPI（推荐）
+
+```bash
+pip install northbound-xlsx2pdf
+# 可选：页眉/页脚/页码/水印/图片水印扩展（PyMuPDF，AGPL-3.0）
+pip install "northbound-xlsx2pdf[stamp]"
+
+xlsx2pdf --version
+xlsx2pdf 报表.xlsx
+```
+
+> PyPI 发行包名为 `northbound-xlsx2pdf`（`xlsx2pdf` 已被其他 PyPI 项目占用）；安装后的
+> 命令行仍为 `xlsx2pdf`，导入包为 `northbound_xlsx2pdf`。
+
+### 免安装压缩包（Windows 普通用户）
 
 前往 [Releases](https://github.com/northbound-fox/xlsx2pdf/releases/latest) 下载
-`xlsx2pdf-<版本>.zip`，解压后双击 `拖入Excel转PDF.bat` 即可使用。
-
-- 压缩包免去 Git 克隆、手动安装 Python 包等步骤；首次运行 bat 会自动安装 `pypdf`、`openpyxl`；
-- 仍需本机已安装 **Python 3.8+** 与 **LibreOffice**（压缩包不包含这两个运行时）；
-- 压缩包内含 `使用说明.txt`、`README.md`、`README_EN.md`、示例文件与 `requirements.txt`；
-- 详细步骤与命令行用法见 [使用说明.txt](使用说明.txt)。
+`xlsx2pdf-<版本>.zip`，解压后双击 `拖入Excel转PDF.bat` 即可使用（首次运行自动安装
+`pypdf`、`openpyxl`）。仍需本机已安装 **Python 3.8+** 与 **LibreOffice**；详细步骤见
+[使用说明.txt](使用说明.txt)。
 
 ### 其他安装方式
 
 ```bash
-# 直接从 GitHub 安装为命令（含可选叠印扩展）
+# 直接从 GitHub 安装
 pip install "northbound-xlsx2pdf @ git+https://github.com/northbound-fox/xlsx2pdf.git"
 pip install "northbound-xlsx2pdf[stamp] @ git+https://github.com/northbound-fox/xlsx2pdf.git"
 
-# 或下载 Release 里的 wheel 安装（版本号按实际替换）
-pip install northbound_xlsx2pdf-1.2.0-py3-none-any.whl
-pip install pymupdf        # 可选：页眉/页脚/页码/水印
+# 或安装 Release 里的 wheel
+pip install northbound_xlsx2pdf-1.3.0-py3-none-any.whl
 
-# 安装后可直接使用控制台命令
-xlsx2pdf 报表.xlsx
-xlsx2pdf --version
-
-# Docker（内置 LibreOffice + 中文字体；INSTALL_STAMP=1 可加入叠印能力）
-docker build -t xlsx2pdf .
-docker run --rm -v "$PWD:/work" xlsx2pdf /work/报表.xlsx
+# Docker（GHCR 已提供 core 与 full 两个标签）
+docker run --rm -v "$PWD:/work" ghcr.io/northbound-fox/xlsx2pdf:latest /work/报表.xlsx
+# 含页码/文字水印/图片水印（full 镜像内含 PyMuPDF，AGPL-3.0）：
+docker run --rm -v "$PWD:/work" ghcr.io/northbound-fox/xlsx2pdf:latest-full \
+    /work/报表.xlsx --page-number --watermark "内部资料"
 ```
-
-> PyPI 发行包名为 `northbound-xlsx2pdf`（`xlsx2pdf` 已被其他项目占用），发布后可用
-> `pip install northbound-xlsx2pdf`；在此之前请使用 GitHub 安装、Release wheel 或 Docker。
 
 ### Python API
 
@@ -87,9 +95,9 @@ print(report["merged"]["path"], report["summary"]["pages"])
 |---|---|
 | Windows / macOS / Linux | Windows 已实测；Linux/macOS 通过 CI 与 `python3-uno` 支持 |
 | LibreOffice | 提供导出引擎，脚本自动探测安装路径（含 Ubuntu/Debian/snap/Homebrew 常见路径） |
-| Python 3.8+ | 运行脚本或安装 `xlsx2pdf` 包；依赖见 `requirements.txt` |
+| Python 3.8+ | 运行脚本或安装 `northbound-xlsx2pdf` 包；依赖见 `requirements.txt` |
 | openpyxl | 公式缓存值回填、符号字体纠偏、`--list-sheets` 需要 |
-| pymupdf（可选） | 仅使用页眉/页脚/页码/水印时需要：`pip install pymupdf` |
+| pymupdf（可选） | 仅使用页眉/页脚/页码/文字或图片水印时需要：`pip install "northbound-xlsx2pdf[stamp]"` 或 `pip install pymupdf` |
 
 验证环境：Windows + Python 3.13 + LibreOffice 26.2.4 + pypdf 7.0 + openpyxl 3.1.5。
 运行自动化测试：`python -m unittest discover -s tests -v`（未安装 LibreOffice 时端到端用例自动跳过）。
@@ -154,6 +162,31 @@ python xlsx2pdf.py 报表.xlsx --no-split
 # 自定义合并文件的路径与文件名
 python xlsx2pdf.py 报表.xlsx -o D:\交付\年度报表_打印版.pdf
 ```
+
+## 新增功能示例（v1.3+）
+
+```bash
+# 老格式 .xls 自动先另存为临时 .xlsx，启用字体重写与公式缓存回填
+xlsx2pdf 老报表.xls --upgrade-xls
+
+# 每个工作表导出后只保留第 1 页（也支持 -2 / 3- / 1-3,5）
+xlsx2pdf 报表.xlsx --page-range 1
+
+# 图片/Logo 水印（可与文字水印、页码同时使用）
+xlsx2pdf 报表.xlsx --watermark-image logo.png \
+    --watermark-image-opacity 0.12 --watermark-image-scale 0.3
+
+# 多文件复用同一个 LibreOffice 实例，减少反复启动开销
+xlsx2pdf 报表目录 --reuse-soffice
+# 或连接外部已启动的 LibreOffice 监听端口
+xlsx2pdf 报表.xlsx --soffice-port 2002
+```
+
+- 配置文件的 `sheet_overrides` 支持按表设置 `page_range`（如 `"明细表": {"page_range": "1-2"}`）；
+- 日期/时间公式缓存值现在也会回填（`datetime`/`date`/`time`/`timedelta` → Excel 序列数）；
+- 加密工作簿（非 zip 的 `.xlsx/.xlsm`）会在开始时给出明确提示，不会产生空 PDF；
+- 性能对比见 [ROADMAP.md](ROADMAP.md)、[docs/COMPARISON.md](docs/COMPARISON.md)，
+  可运行 `python scripts/benchmark.py --copies 4` 实测独立实例/共享实例/并行模式。
 
 ## 参数
 
@@ -489,6 +522,11 @@ Calc 允许在**手动分页符**处切换页面样式，一张表可以有多�
 Excel 中 `页面布局 → 打印标题 → 顶端标题行` 填 `$1:$1`，保存后重新导出即可。
 脚本会在导出后检测并提示哪些跨页工作表没有设置打印标题。
 
+## 参与贡献与对比
+
+- 贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md) · 行为准则：[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · 安全策略：[SECURITY.md](SECURITY.md)
+- 路线图：[ROADMAP.md](ROADMAP.md) · 同类项目对比：[docs/COMPARISON.md](docs/COMPARISON.md) · 发布流程：[docs/RELEASING.md](docs/RELEASING.md)
+
 ## 文件说明
 
 ```
@@ -505,10 +543,13 @@ src/northbound_xlsx2pdf/
 使用说明.txt       面向普通用户的快速上手说明（随 Release 压缩包分发）
 README_EN.md       英文说明（PyPI 项目描述）
 CHANGELOG.md      版本更新记录
-CONTRIBUTING.md / SECURITY.md   贡献指南与安全策略
+ROADMAP.md        路线图；docs/COMPARISON.md 同类项目对比；docs/RELEASING.md 发布流程
+CONTRIBUTING.md / CODE_OF_CONDUCT.md / SECURITY.md   贡献指南、行为准则与安全策略
 docs/demo.png      README 演示截图
 scripts/
   build_release.py  构建 GitHub Releases 免安装压缩包
+  benchmark.py      独立实例/共享实例/并行模式耗时基准
+  verify_pypi.py    全新虚拟环境从 PyPI 安装并做最小转换验证
 tests/
   test_wps_compat.py  字体兼容与新增功能自动化测试（unittest）
 sample/

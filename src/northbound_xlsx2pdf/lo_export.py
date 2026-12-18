@@ -432,6 +432,8 @@ def main():
                         help="字体映射 原字体=目标字体，可重复")
     parser.add_argument("--no-font-fix", action="store_true",
                         help="关闭副本字体规范化")
+    parser.add_argument("--shared-server", action="store_true",
+                        help="复用外部常驻 LibreOffice：导出后不终止 desktop 服务")
     parser.add_argument("--json-out", required=True)
     args = parser.parse_args()
 
@@ -506,7 +508,10 @@ def main():
     try:
         doc = load(desktop, copy_path)
         if doc is None:
-            raise RuntimeError("LibreOffice 无法打开：%s" % args.input)
+            raise RuntimeError(
+                "LibreOffice 无法打开：%s（可能设置了打开密码或文件已损坏；"
+                "请先用 WPS/Excel 另存为无密码 .xlsx）" % args.input
+            )
         sheets = doc.Sheets
 
         all_names = []
@@ -649,10 +654,11 @@ def main():
                 doc.close(True)
             except Exception:
                 pass
-        try:
-            desktop.terminate()
-        except Exception:
-            pass
+        if not getattr(args, "shared_server", False):
+            try:
+                desktop.terminate()
+            except Exception:
+                pass
         try:
             os.remove(copy_path)
         except Exception:

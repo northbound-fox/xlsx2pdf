@@ -11,6 +11,8 @@
 ## 2. 本地验证
 
 ```bash
+python -m ruff check src tests scripts xlsx2pdf.py _lo_export.py _wps_fonts.py
+python -m pip_audit -r requirements.txt
 python -m unittest discover -s tests -v
 python -m build                         # dist/*.whl + *.tar.gz
 python scripts/build_release.py vX.Y.Z  # dist/xlsx2pdf-X.Y.Z.zip
@@ -24,13 +26,15 @@ python scripts/build_release.py vX.Y.Z  # dist/xlsx2pdf-X.Y.Z.zip
 
 1. Ubuntu + LibreOffice + 中文字体环境运行全部测试；
 2. 构建 sdist、wheel 与免安装 zip；
-3. 创建/更新 GitHub Release 并上传 `*.zip`、`*.whl`、`*.tar.gz`；
-4. 构建并推送 GHCR 镜像 `ghcr.io/<owner>/xlsx2pdf`（核心镜像，`INSTALL_STAMP=0`）；
-5. 可选发布 PyPI（需以下配置）。
+3. 生成 `dist/SHA256SUMS.txt`，为构建产物生成 GitHub Artifact Attestations；
+4. 创建/更新 GitHub Release 并上传 `*.zip`、`*.whl`、`*.tar.gz`、`SHA256SUMS.txt`；
+5. 构建并推送 GHCR 镜像：基础标签（core，`INSTALL_STAMP=0`）与 `-full` 标签（含 PyMuPDF；
+   同时生成 `latest-full`）；
+6. 可选发布 PyPI，并在发布后于全新环境从 PyPI 安装复测 `--version` 与 API 导入。
 
 ```bash
-git tag -a v1.2.0 -m "xlsx2pdf v1.2.0"
-git push origin v1.2.0
+git tag -a v1.3.0 -m "xlsx2pdf v1.3.0"
+git push origin v1.3.0
 ```
 
 ## 4. 启用 PyPI Trusted Publishing（可选）

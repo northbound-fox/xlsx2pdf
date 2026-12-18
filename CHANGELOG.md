@@ -1,5 +1,21 @@
 # 更新记录
 
+## v1.3.0（2026-12-18）
+
+### 新功能
+- 日期/时间类公式缓存值回填：`datetime`/`date`/`time`/`timedelta` 自动换算为 Excel 序列数并保留数字格式。
+- 老格式 `.xls` 支持 `--upgrade-xls`：先由 LibreOffice 另存为临时 `.xlsx`，再启用字体规范化与公式缓存回填；未开启时也会给出明确提示。
+- 加密/损坏工作簿检测：非 zip 的 `.xlsx/.xlsm` 提前提示不支持自动解密，LibreOffice 无法打开时错误信息更明确。
+- 图片/Logo 水印：`--watermark-image`、`--watermark-image-opacity`、`--watermark-image-scale`（可选 PyMuPDF，支持透明 PNG/JPG）。
+- 单表页码范围导出：`--page-range` 支持 `1-3,5`、`-2`、`3-`；配置 `sheet_overrides.<表>.page_range` 可按表设置。
+- 性能：`--reuse-soffice` 多文件复用同一个常驻 LibreOffice 实例；`--soffice-port` 可连接外部已启动的监听实例（自动单路串行）。
+- 新增 `scripts/benchmark.py`（独立/共享/并行模式耗时对比）与 `scripts/verify_pypi.py`（全新虚拟环境从 PyPI 安装并验证）。
+
+### 质量、发布与文档
+- 新增 `ruff` lint 与 `pip-audit` 依赖审计门禁（CI 与 Release 工作流），新增 CodeQL 与 Dependabot 配置。
+- Release 资产增加 `SHA256SUMS.txt` 与 GitHub Artifact Attestations；GHCR 同时发布 core 标签与 `-full`（含 PyMuPDF）镜像；PyPI 发布后自动执行全新安装复测。
+- 新增 `CODE_OF_CONDUCT.md`、`ROADMAP.md`、`docs/COMPARISON.md`；README/README_EN 更新为 PyPI 首选安装状态、PyPI 徽章、新功能示例与社区链接。
+
 ## v1.2.0（2026-12-18）
 
 - **PyPI 发行包改名**：`xlsx2pdf` 已被 INSOFT s.r.o. 的 PyPI 项目占用，发行包名改为

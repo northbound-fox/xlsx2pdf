@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to release, e.g. v1.1.0"
+        description: "Existing tag to release, e.g. v1.3.0"
         required: true
 
 permissions:
@@ -18,6 +18,10 @@ jobs:
     name: Test and build distributions
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,7 +42,10 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pymupdf build
+          python -m pip install -r requirements.txt pymupdf build ruff
+
+      - name: Lint
+        run: ruff check src tests scripts
 
       - name: Run tests
         run: python -m unittest discover -s tests -v
@@ -51,6 +58,17 @@ jobs:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: python scripts/build_release.py "$TAG"
 
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum xlsx2pdf-*.zip northbound_xlsx2pdf-*.whl northbound_xlsx2pdf-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/*"
+
       - uses: actions/upload-artifact@v4
         with:
           name: dist
@@ -58,6 +76,7 @@ jobs:
             dist/*.whl
             dist/*.tar.gz
             dist/*.zip
+            dist/SHA256SUMS.txt
           if-no-files-found: error
 
   release:
@@ -79,18 +98,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
+          ASSETS=(dist/*.zip dist/*.whl dist/*.tar.gz dist/SHA256SUMS.txt)
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.zip dist/*.whl dist/*.tar.gz --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
-            gh release create "$TAG" dist/*.zip dist/*.whl dist/*.tar.gz \
+            gh release create "$TAG" "${ASSETS[@]}" \
               --title "xlsx2pdf $TAG" --generate-notes
           fi
 
   pypi:
     name: Publish to PyPI (Trusted Publishing)
     needs: build
-    # Enable after configuring a PyPI Trusted Publisher and repository variable
-    # PYPI_PUBLISH=true (Settings -> Variables -> Actions).
+    # Requires a PyPI Trusted Publisher for project northbound-xlsx2pdf and
+    # repository variable PYPI_PUBLISH=true (Settings -> Variables -> Actions).
     if: (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && vars.PYPI_PUBLISH == 'true'
     runs-on: ubuntu-latest
     environment:
@@ -111,9 +131,25 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: pypi_dist/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Verify freshly published package from PyPI
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          for i in 1 2 3 4 5; do
+            if python -m pip install --quiet "northbound-xlsx2pdf==${VERSION}"; then
+              break
+            fi
+            sleep 5
+          done
+          xlsx2pdf --version
+          python -c "from northbound_xlsx2pdf import convert, Xlsx2PdfError; print('import ok:', convert.__module__)"
 
   docker:
-    name: Build and publish Docker image (GHCR)
+    name: Build and publish Docker images (GHCR)
     needs: build
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -141,7 +177,24 @@ jobs:
             type=raw,value=${{ github.event.inputs.tag || github.ref_name }}
             type=raw,value=latest
 
-      - uses: docker/build-push-action@v6
+      - name: Build full tag list (core image + full image)
+        id: full
+        env:
+          BASE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          out=""
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            out="${out}${line}-full"$'\n'
+          done <<< "$BASE_TAGS"
+          {
+            echo "tags<<EOF"
+            printf "%s" "$out"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push core image (MIT/permissive deps only)
+        uses: docker/build-push-action@v6
         with:
           context: .
           push: true
@@ -149,3 +202,13 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             INSTALL_STAMP=0
+
+      - name: Build and push full image (with PyMuPDF stamps/watermarks, AGPL-3.0)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.full.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            INSTALL_STAMP=1

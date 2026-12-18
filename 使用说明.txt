@@ -28,8 +28,8 @@ xlsx2pdf 免安装压缩包 使用说明
     python xlsx2pdf.py 报表.xlsx
     python xlsx2pdf.py 报表.xlsx --help
 
-安装为命令后（PyPI 发行包名 northbound-xlsx2pdf）：
-    pip install northbound-xlsx2pdf        # 发布后可用，或安装 Release wheel
+安装为命令（PyPI 发行包名 northbound-xlsx2pdf）：
+    pip install northbound-xlsx2pdf
     xlsx2pdf 报表.xlsx
 
 四、常用参数
@@ -42,10 +42,14 @@ xlsx2pdf 免安装压缩包 使用说明
     --paper a4|a3|letter       纸张
     --landscape force|portrait 横向 / 纵向
     --margin 1.5               页边距（cm）
+    --page-range 1-2           每个工作表只保留指定页
+    --upgrade-xls              老 .xls 先自动另存为临时 .xlsx
+    --reuse-soffice            多文件复用同一个 LibreOffice 实例
     --no-split                 不保存分表，只输出合并 PDF
     --header / --footer        页眉 / 页脚文字
     --page-number              页码「第 X 页 / 共 Y 页」
     --watermark "内部资料"      斜向文字水印（需 pymupdf）
+    --watermark-image logo.png 图片/Logo 水印（需 pymupdf）
     --report 报告.json         导出质量报告（字体映射/回填/审计）
     --config 配置.json         读取默认参数与分表页面覆盖
     --jobs 2                   多文件并发数（默认自动）
