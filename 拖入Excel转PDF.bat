@@ -50,10 +50,14 @@ if not defined PY (
 
 set "PYTHONIOENCODING=gbk:replace"
 
-%PY% -c "import pypdf" >nul 2>nul
+%PY% -c "import pypdf, openpyxl" >nul 2>nul
 if errorlevel 1 (
-    echo [提示] 首次运行，正在安装依赖 pypdf ...
-    %PY% -m pip install --quiet pypdf
+    echo [提示] 首次运行，正在安装依赖 pypdf、openpyxl ...
+    if exist "%~dp0requirements.txt" (
+        %PY% -m pip install --quiet -r "%~dp0requirements.txt"
+    ) else (
+        %PY% -m pip install --quiet pypdf openpyxl
+    )
     echo.
 )
 

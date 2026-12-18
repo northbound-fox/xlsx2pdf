@@ -3,6 +3,16 @@
 把一份 Excel 工作簿的**每个工作表**分别导出成独立 PDF，再按原顺序合并成**一份完整 PDF**。
 引擎为 LibreOffice（headless + UNO），**不需要安装 Microsoft Office**；合并使用 pypdf。
 
+## 下载免安装压缩包（推荐普通用户）
+
+前往 [Releases](https://github.com/northbound-fox/xlsx2pdf/releases/latest) 下载
+`xlsx2pdf-<版本>.zip`，解压后双击 `拖入Excel转PDF.bat` 即可使用。
+
+- 压缩包免去 Git 克隆、手动安装 Python 包等步骤；首次运行 bat 会自动安装 `pypdf`、`openpyxl`；
+- 仍需本机已安装 **Python 3.8+** 与 **LibreOffice**（压缩包不包含这两个运行时）；
+- 压缩包内含 `使用说明.txt`、`README.md`、示例文件与 `requirements.txt`；
+- 详细步骤与命令行用法见 [使用说明.txt](使用说明.txt)。
+
 ## 输出结构
 
 在 Excel 文件所在位置创建一个同名文件夹，分表 PDF 与合并 PDF 都放在里面：
@@ -25,8 +35,8 @@
 |---|---|
 | Windows / macOS / Linux | 已在 Windows + LibreOffice 26.2 上验证 |
 | LibreOffice | 提供导出引擎，脚本自动探测安装路径 |
-| Python 3.8+ | 依赖 `pypdf`，建议 `pip install pypdf` |
-| openpyxl | 公式缓存值回填、符号字体纠偏、`--list-sheets` 需要：`pip install openpyxl` |
+| Python 3.8+ | 运行脚本，依赖见 `requirements.txt` |
+| openpyxl | 公式缓存值回填、符号字体纠偏、`--list-sheets` 需要 |
 | pymupdf（可选） | 仅使用页眉/页脚/页码/水印时需要：`pip install pymupdf` |
 
 验证环境：Windows + Python 3.13 + LibreOffice 26.2.4 + pypdf 7.0 + openpyxl 3.1.5。
@@ -434,6 +444,10 @@ Excel 中 `页面布局 → 打印标题 → 顶端标题行` 填 `$1:$1`，保�
 xlsx2pdf.py       主入口：环境探测、启动引擎、调度导出、合并 PDF、叠印与报告
 _lo_export.py     UNO 导出器，由 LibreOffice 自带 python 执行（依赖 uno 模块）
 _wps_fonts.py     字体兼容工具：系统字体枚举、映射表、副本字体重写、工作表选择器
+使用说明.txt       面向普通用户的快速上手说明（随 Release 压缩包分发）
+CHANGELOG.md      版本更新记录
+scripts/
+  build_release.py  构建 GitHub Releases 免安装压缩包
 tests/
   test_wps_compat.py  字体兼容与新增功能自动化测试（unittest）
 sample/

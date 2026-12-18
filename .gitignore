@@ -19,6 +19,10 @@ xlsx2pdf_ns_*/
 lo_profile_*/
 .fuse_hidden*
 
+# 构建产物
+dist/
+*.zip
+
 # 编辑器/系统
 .idea/
 .vscode/

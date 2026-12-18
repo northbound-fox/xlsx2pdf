@@ -1,0 +1,67 @@
+xlsx2pdf 免安装压缩包 使用说明
+================================
+
+本压缩包免去了 Git 克隆与手动配置步骤，但 Python 3.8+ 和 LibreOffice 仍需要
+提前安装在本机（本包不包含这两个运行时）。
+
+一、准备工作（仅首次）
+1. 安装 LibreOffice：https://www.libreoffice.org/download/
+2. 安装 Python 3.8 或更高版本：https://www.python.org/downloads/
+   （Windows 安装时请勾选 "Add Python to PATH"）
+
+二、Windows 用户（推荐）
+1. 解压本压缩包到任意文件夹（路径可含中文与空格）。
+2. 双击「拖入Excel转PDF.bat」。
+   首次运行会自动执行 pip 安装 pypdf、openpyxl（需要网络）。
+3. 把 Excel 文件拖进黑色窗口，按回车开始转换。
+   可一次拖入多个文件，文件多时会自动并发处理。
+4. 输出位置：源文件同目录下的 <原名>_PDF 文件夹，包含：
+   - 01_xxx.pdf、02_xxx.pdf ... 每个工作表一个分表 PDF
+   - <原名>_合并.pdf          按工作表顺序合并的完整 PDF（带书签）
+
+三、命令行用法（Windows / macOS / Linux）
+在解压目录打开终端，执行：
+
+    pip install -r requirements.txt        # 必需依赖
+    pip install pymupdf                    # 可选：仅页眉/页脚/页码/水印需要
+
+    python xlsx2pdf.py 报表.xlsx
+    python xlsx2pdf.py 报表.xlsx --help
+
+四、常用参数
+    --sheets "封面,1,3-5"      只导出指定工作表（名称/序号/区间）
+    --exclude-sheets "草稿"    排除指定工作表
+    --skip-hidden              跳过隐藏工作表
+    --skip-empty               跳过空白工作表
+    --list-sheets              只查看工作表列表，不转换
+    --fit width|both|none      缩放：一页宽 / 整表一页 / 不缩放
+    --paper a4|a3|letter       纸张
+    --landscape force|portrait 横向 / 纵向
+    --margin 1.5               页边距（cm）
+    --no-split                 不保存分表，只输出合并 PDF
+    --header / --footer        页眉 / 页脚文字
+    --page-number              页码「第 X 页 / 共 Y 页」
+    --watermark "内部资料"      斜向文字水印（需 pymupdf）
+    --report 报告.json         导出质量报告（字体映射/回填/审计）
+    --config 配置.json         读取默认参数与分表页面覆盖
+    --jobs 2                   多文件并发数（默认自动）
+
+五、常见问题
+1. 公式显示 #NAME?：
+   工具默认使用 Excel/WPS 保存的公式缓存值回填 LibreOffice 无法计算的公式
+   （如 WPS 的 EVALUATE）。回填后 PDF 中为静态数值，属于正常现象。
+   若仍提示错误值，说明源文件本身没有保存缓存结果。
+2. WPS 文件中文/符号乱码或字体提示：
+   工具会自动把 WPS 字体名映射为本机已安装字体，并提示字体纠偏结果。
+   若某字体系统确实没有安装，可安装对应字体，或使用：
+       --font-map "原字体=目标字体"
+3. 路径含 & 字符：
+   请双击 bat 后把文件拖入窗口回车（不要直接拖到 bat 图标上）。
+4. 老格式 .xls：
+   可以转换，但不支持字体规范化与公式缓存回填，建议先另存为 .xlsx。
+5. 批量转换目录：
+       python xlsx2pdf.py "D:\报表目录" --recursive --report "D:\导出报告"
+
+六、更多说明
+详细文档、参数表、字体兼容原理与配置示例见本目录 README.md。
+本项目采用 MIT License。
