@@ -59,6 +59,19 @@ except ImportError:
 UNO_HINT = "此脚本必须使用 LibreOffice 自带的 python 运行（需要 uno 模块）。\n"
 
 
+def _configure_stdio_safely():
+    """LibreOffice 自带 python 在非中文 Windows 可能是 cp1252，中文日志不能把导出打断。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and hasattr(stream, "reconfigure"):
+                stream.reconfigure(errors="replace")
+        except Exception:
+            pass
+
+
+_configure_stdio_safely()
+
+
 PAPERS = {
     "a4": (21000, 29700),      # 单位 1/100 mm，纵向
     "a3": (29700, 42000),
@@ -612,8 +625,11 @@ def main():
                 size = os.path.getsize(target) if os.path.exists(target) else 0
                 results.append({"sheet": name, "pdf": target, "bytes": size,
                                 "patched": patched, "font_fixed": fixed_fonts})
-                print("  [%d/%d] %s -> %s" % (idx, len(plan), name,
-                                              os.path.basename(target)))
+                try:
+                    print("  [%d/%d] %s -> %s" % (idx, len(plan), name,
+                                                  os.path.basename(target)))
+                except Exception:  # noqa: BLE001 - 日志输出失败不能推翻已成功的导出
+                    pass
             except Exception as exc:  # noqa: BLE001
                 results.append({"sheet": name, "pdf": None, "error": str(exc)})
                 sys.stderr.write("  [error] 工作表「%s」导出失败: %s\n" % (name, exc))
