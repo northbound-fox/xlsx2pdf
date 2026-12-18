@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            python: "3.8"
+          - os: ubuntu-latest
+            python: "3.13"
+          - os: windows-latest
+            python: "3.13"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install LibreOffice and CJK fonts (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libreoffice-calc python3-uno fonts-noto-cjk fonts-wqy-microhei fontconfig
+          fc-cache -f
+
+      - name: Install LibreOffice (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install libreoffice-fresh -y --no-progress
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt build
+
+      - name: Install optional pymupdf (newest Python only)
+        if: matrix.python == '3.13'
+        run: python -m pip install pymupdf
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build sdist and wheel
+        if: runner.os == 'Linux' && matrix.python == '3.13'
+        run: python -m build
+
+      - name: Verify wheel in clean environment
+        if: runner.os == 'Linux' && matrix.python == '3.13'
+        run: |
+          python -m venv /tmp/xlsx2pdf-verify
+          /tmp/xlsx2pdf-verify/bin/pip install dist/*.whl
+          /tmp/xlsx2pdf-verify/bin/xlsx2pdf --version
+          /tmp/xlsx2pdf-verify/bin/xlsx2pdf --help > /dev/null
+
+  portable-zip:
+    name: Build portable release zip
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Build zip
+        run: |
+          VERSION=$(python -c "import tomllib,pathlib; print(tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'))['project']['version'])")
+          python scripts/build_release.py "v${VERSION}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-zip
+          path: dist/*.zip
+          if-no-files-found: error
