@@ -51,7 +51,10 @@ except ImportError:  # pragma: no cover
 
 
 def _patch_cached(xml, ref, value, attrs=""):
-    pattern = re.compile(r'<c r="%s"([^>]*)>(<f[^>]*>.*?</f>)<v></v></c>' % re.escape(ref))
+    # 新版 openpyxl 写 <f>...</f><v></v>，旧版（如 Python 3.8 环境）可能省略空 <v> 标签
+    pattern = re.compile(
+        r'<c r="%s"([^>]*)>(<f[^>]*>.*?</f>)(?:<v>.*?</v>|<v\s*/>)?</c>' % re.escape(ref)
+    )
     match = pattern.search(xml)
     if not match:
         raise AssertionError("未找到单元格 %s 的公式" % ref)
@@ -646,6 +649,16 @@ class ApiEndToEndTests(unittest.TestCase):
 
 @unittest.skipUnless(HAS_OPENPYXL, "需要 openpyxl")
 class AnalyzeSourceTests(unittest.TestCase):
+    def test_patch_cached_handles_openpyxl_xml_variants(self):
+        for xml in (
+            '<c r="C1"><f>A1+B1</f><v></v></c>',
+            '<c r="C1"><f>A1+B1</f></c>',
+            '<c r="C1"><f>A1+B1</f><v/></c>',
+        ):
+            patched = _patch_cached(xml, "C1", "3.5")
+            self.assertIn("<v>3.5</v>", patched)
+            self.assertIn("<f>A1+B1</f>", patched)
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="xlsx2pdf_analyze_"))
         self.xlsx = self.tmp / "cached.xlsx"
