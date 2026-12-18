@@ -30,7 +30,7 @@ pip install "xlsx2pdf @ git+https://github.com/northbound-fox/xlsx2pdf.git"
 pip install "xlsx2pdf[stamp] @ git+https://github.com/northbound-fox/xlsx2pdf.git"
 
 # 或下载 Release 里的 wheel 安装（版本号按实际替换）
-pip install xlsx2pdf-1.1.0-py3-none-any.whl
+pip install xlsx2pdf-1.1.1-py3-none-any.whl
 pip install pymupdf        # 可选：页眉/页脚/页码/水印
 
 # 安装后可直接使用控制台命令

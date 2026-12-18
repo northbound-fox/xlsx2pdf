@@ -70,7 +70,7 @@ Download `xlsx2pdf-<version>-py3-none-any.whl` (or the portable `.zip`) from
 [Releases](https://github.com/northbound-fox/xlsx2pdf/releases/latest):
 
 ```bash
-pip install xlsx2pdf-1.1.0-py3-none-any.whl
+pip install xlsx2pdf-1.1.1-py3-none-any.whl
 # optional stamps:
 pip install pymupdf
 ```
@@ -203,7 +203,7 @@ xlsx2pdf report.xlsx --config report.json -o final.pdf --report quality.json
 pip install -r requirements.txt
 pip install build twine
 python -m unittest discover -s tests -v
-python scripts/build_release.py v1.1.0        # portable zip in dist/
+python scripts/build_release.py v1.1.1        # portable zip in dist/
 python -m build                               # sdist + wheel in dist/
 ```
 

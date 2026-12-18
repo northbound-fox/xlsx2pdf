@@ -10,7 +10,7 @@ Python API 示例::
     print(report["merged"]["path"])
 """
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 from .cli import Xlsx2PdfError, convert  # noqa: E402
 

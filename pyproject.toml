@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xlsx2pdf"
-version = "1.1.0"
+version = "1.1.1"
 description = "Convert Excel workbooks to PDF per worksheet with WPS/CJK font fixes, merging, batch conversion and reports (LibreOffice + pypdf)."
 readme = "README_EN.md"
 requires-python = ">=3.8"

@@ -55,11 +55,24 @@ import threading
 import time
 from pathlib import Path
 
+
+def _configure_stdio_safely():
+    """避免非中文 Windows（cp1252 等）直接调用 CLI/API 打印中文时抛 UnicodeEncodeError。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None and hasattr(stream, "reconfigure"):
+                stream.reconfigure(errors="replace")
+        except Exception:
+            pass
+
+
+_configure_stdio_safely()
+
 try:
     from . import __version__, wps_fonts as _wps_fonts
 except ImportError:  # 兼容直接按脚本路径运行
     import wps_fonts as _wps_fonts
-    __version__ = "1.1.0"
+    __version__ = "1.1.1"
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 EXPORTER = PACKAGE_DIR / "lo_export.py"

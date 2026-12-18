@@ -1,5 +1,11 @@
 # 更新记录
 
+## v1.1.1（2026-12-18）
+
+- 修复非 UTF-8 控制台（如英文 Windows cp1252 或 CI 环境）直接运行 CLI/Python API 时打印中文抛
+  `UnicodeEncodeError` 的问题：启动时对 stdout/stderr 启用 `errors="replace"` 安全回退。
+- CI 增加 Windows 3.13 与 Ubuntu 3.8/3.13 实测，并自动构建 wheel/sdist/zip、发布 GHCR Docker 镜像。
+
 ## v1.1.0（2026-12-18）
 
 ### 打包与集成
