@@ -3,8 +3,8 @@ requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "xlsx2pdf"
-version = "1.1.1"
+name = "northbound-xlsx2pdf"
+version = "1.2.0"
 description = "Convert Excel workbooks to PDF per worksheet with WPS/CJK font fixes, merging, batch conversion and reports (LibreOffice + pypdf)."
 readme = "README_EN.md"
 requires-python = ">=3.8"
@@ -43,7 +43,7 @@ stamp = ["pymupdf>=1.24"]
 dev = ["build", "twine", "setuptools>=77.0"]
 
 [project.scripts]
-xlsx2pdf = "xlsx2pdf.cli:main"
+xlsx2pdf = "northbound_xlsx2pdf.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/northbound-fox/xlsx2pdf"

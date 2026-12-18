@@ -59,25 +59,25 @@ xlsx2pdf solves this workflow end to end:
 ### 1. pip from GitHub (works today)
 
 ```bash
-pip install "xlsx2pdf @ git+https://github.com/northbound-fox/xlsx2pdf.git"
+pip install "northbound-xlsx2pdf @ git+https://github.com/northbound-fox/xlsx2pdf.git"
 # with optional page-number / watermark support (PyMuPDF, AGPL-3.0):
-pip install "xlsx2pdf[stamp] @ git+https://github.com/northbound-fox/xlsx2pdf.git"
+pip install "northbound-xlsx2pdf[stamp] @ git+https://github.com/northbound-fox/xlsx2pdf.git"
 ```
 
 ### 2. Wheel / source archive from GitHub Releases
 
-Download `xlsx2pdf-<version>-py3-none-any.whl` (or the portable `.zip`) from
+Download `northbound_xlsx2pdf-<version>-py3-none-any.whl` (or the portable `.zip`) from
 [Releases](https://github.com/northbound-fox/xlsx2pdf/releases/latest):
 
 ```bash
-pip install xlsx2pdf-1.1.1-py3-none-any.whl
+pip install northbound_xlsx2pdf-1.2.0-py3-none-any.whl
 # optional stamps:
 pip install pymupdf
 ```
 
-> The package metadata also targets PyPI (`pyproject.toml`). A PyPI project still needs to be
-> created by the maintainer (e.g. via Trusted Publishing); until then install from GitHub or the
-> wheel attached to Releases.
+> The PyPI project is named **`northbound-xlsx2pdf`** (the name `xlsx2pdf` is already used by
+> another PyPI project), so once published install with `pip install northbound-xlsx2pdf`.
+> The import package is `northbound_xlsx2pdf`; the command-line executable remains `xlsx2pdf`.
 
 ### 3. Docker
 
@@ -148,7 +148,7 @@ source_dir/
 ## Python API
 
 ```python
-from xlsx2pdf import convert
+from northbound_xlsx2pdf import convert
 
 report = convert(
     "report.xlsx",
@@ -163,7 +163,7 @@ print(report["merged"]["path"], report["summary"]["pages"])
 ```
 
 `convert()` accepts the same option names as the CLI (snake_case or hyphenated). It returns the
-report dictionary and raises `xlsx2pdf.Xlsx2PdfError` (with `.report` and `.returncode`) on failure.
+report dictionary and raises `northbound_xlsx2pdf.Xlsx2PdfError` (with `.report` and `.returncode`) on failure.
 
 ## Configuration file
 
@@ -203,7 +203,7 @@ xlsx2pdf report.xlsx --config report.json -o final.pdf --report quality.json
 pip install -r requirements.txt
 pip install build twine
 python -m unittest discover -s tests -v
-python scripts/build_release.py v1.1.1        # portable zip in dist/
+python scripts/build_release.py v1.2.0        # portable zip in dist/
 python -m build                               # sdist + wheel in dist/
 ```
 

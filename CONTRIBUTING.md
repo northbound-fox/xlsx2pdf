@@ -22,9 +22,9 @@ Requirements for end-to-end tests:
 Source layout:
 
 ```
-src/xlsx2pdf/cli.py        CLI, config, batch, report, API
-src/xlsx2pdf/lo_export.py  LibreOffice UNO exporter
-src/xlsx2pdf/wps_fonts.py  font resolution + xlsx font rewriting + selectors
+src/northbound_xlsx2pdf/cli.py        CLI, config, batch, report, API
+src/northbound_xlsx2pdf/lo_export.py  LibreOffice UNO exporter
+src/northbound_xlsx2pdf/wps_fonts.py  font resolution + xlsx font rewriting + selectors
 xlsx2pdf.py, _lo_export.py, _wps_fonts.py   compatibility wrappers
 tests/test_wps_compat.py   unit + end-to-end tests
 scripts/build_release.py   builds the portable release zip

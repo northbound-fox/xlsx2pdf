@@ -24,9 +24,9 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-import xlsx2pdf as xlsx2pdf_pkg  # noqa: E402
-from xlsx2pdf import cli as xlsx2pdf  # noqa: E402
-from xlsx2pdf import wps_fonts as _wps_fonts  # noqa: E402
+import northbound_xlsx2pdf as xlsx2pdf_pkg  # noqa: E402
+from northbound_xlsx2pdf import cli as xlsx2pdf  # noqa: E402
+from northbound_xlsx2pdf import wps_fonts as _wps_fonts  # noqa: E402
 
 
 def _soffice_or_none():
@@ -242,7 +242,7 @@ class SheetSelectorTests(unittest.TestCase):
 
     def test_apply_sheet_overrides(self):
         import argparse
-        from xlsx2pdf import lo_export as _lo_export
+        from northbound_xlsx2pdf import lo_export as _lo_export
 
         base = argparse.Namespace(
             fit="auto", scale=100, paper="auto", landscape="auto",
@@ -486,7 +486,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertLess(float(box.width), 700)       # A4 纵向约 595pt
 
     def test_convert_api(self):
-        from xlsx2pdf import convert
+        from northbound_xlsx2pdf import convert
 
         outdir = self.root / "api_out"
         report = convert(

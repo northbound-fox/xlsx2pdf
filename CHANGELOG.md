@@ -1,5 +1,12 @@
 # 更新记录
 
+## v1.2.0（2026-12-18）
+
+- **PyPI 发行包改名**：`xlsx2pdf` 已被 INSOFT s.r.o. 的 PyPI 项目占用，发行包名改为
+  `northbound-xlsx2pdf`，导入包名相应改为 `northbound_xlsx2pdf`；命令行 `xlsx2pdf` 与仓库名保持不变。
+- 修复 Release 工作流的 PyPI 发布目录：仅上传 `.whl` 与 `.tar.gz`，不再把便携 `.zip` 交给 PyPI 校验。
+- PyPI Trusted Publisher 需指向项目 `northbound-xlsx2pdf`（Workflow `release.yml`、Environment `pypi`）。
+
 ## v1.1.1（2026-12-18）
 
 - 修复非 UTF-8 控制台（如英文 Windows cp1252 或 CI 环境）直接运行 CLI/Python API 时打印中文抛

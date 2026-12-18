@@ -4,7 +4,7 @@
 
 同步修改：
 
-- `src/xlsx2pdf/__init__.py` 的 `__version__`
+- `src/northbound_xlsx2pdf/__init__.py` 的 `__version__`
 - `pyproject.toml` 的 `project.version`
 - `CHANGELOG.md` 增加对应版本段落
 
@@ -29,8 +29,8 @@ python scripts/build_release.py vX.Y.Z  # dist/xlsx2pdf-X.Y.Z.zip
 5. 可选发布 PyPI（需以下配置）。
 
 ```bash
-git tag -a v1.1.0 -m "xlsx2pdf v1.1.0"
-git push origin v1.1.0
+git tag -a v1.2.0 -m "xlsx2pdf v1.2.0"
+git push origin v1.2.0
 ```
 
 ## 4. 启用 PyPI Trusted Publishing（可选）
@@ -38,6 +38,7 @@ git push origin v1.1.0
 无需保存 PyPI Token：
 
 1. 在 PyPI 账户的 **Publishing / Trusted Publishers** 新增 GitHub Publisher：
+   - Project name: `northbound-xlsx2pdf`
    - Owner: `northbound-fox`
    - Repository: `xlsx2pdf`
    - Workflow name: `release.yml`

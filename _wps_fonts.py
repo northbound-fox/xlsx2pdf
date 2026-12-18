@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""兼容旧入口：实际实现位于 src/xlsx2pdf/wps_fonts.py。"""
+"""兼容旧入口：实际实现位于 src/northbound_xlsx2pdf/wps_fonts.py。"""
 
 import sys
 from pathlib import Path
@@ -8,4 +8,4 @@ _SRC = Path(__file__).resolve().parent / "src"
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
-from xlsx2pdf.wps_fonts import *  # noqa: F401,F403,E402
+from northbound_xlsx2pdf.wps_fonts import *  # noqa: F401,F403,E402

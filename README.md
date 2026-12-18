@@ -26,11 +26,11 @@
 
 ```bash
 # 直接从 GitHub 安装为命令（含可选叠印扩展）
-pip install "xlsx2pdf @ git+https://github.com/northbound-fox/xlsx2pdf.git"
-pip install "xlsx2pdf[stamp] @ git+https://github.com/northbound-fox/xlsx2pdf.git"
+pip install "northbound-xlsx2pdf @ git+https://github.com/northbound-fox/xlsx2pdf.git"
+pip install "northbound-xlsx2pdf[stamp] @ git+https://github.com/northbound-fox/xlsx2pdf.git"
 
 # 或下载 Release 里的 wheel 安装（版本号按实际替换）
-pip install xlsx2pdf-1.1.1-py3-none-any.whl
+pip install northbound_xlsx2pdf-1.2.0-py3-none-any.whl
 pip install pymupdf        # 可选：页眉/页脚/页码/水印
 
 # 安装后可直接使用控制台命令
@@ -42,13 +42,13 @@ docker build -t xlsx2pdf .
 docker run --rm -v "$PWD:/work" xlsx2pdf /work/报表.xlsx
 ```
 
-> PyPI 打包元数据已就绪（`pyproject.toml`）；需维护者在 PyPI/Trusted Publishing 配置后启用
-> `pip install xlsx2pdf`。在此之前请使用 GitHub 安装、Release wheel 或 Docker。
+> PyPI 发行包名为 `northbound-xlsx2pdf`（`xlsx2pdf` 已被其他项目占用），发布后可用
+> `pip install northbound-xlsx2pdf`；在此之前请使用 GitHub 安装、Release wheel 或 Docker。
 
 ### Python API
 
 ```python
-from xlsx2pdf import convert
+from northbound_xlsx2pdf import convert
 
 report = convert(
     "报表.xlsx",
@@ -63,7 +63,7 @@ print(report["merged"]["path"], report["summary"]["pages"])
 ```
 
 `convert()` 参数与命令行同名（下划线/连字符均可），返回导出报告字典；失败抛出
-`xlsx2pdf.Xlsx2PdfError`（含 `.report`、`.returncode`）。
+`northbound_xlsx2pdf.Xlsx2PdfError`（含 `.report`、`.returncode`）。
 
 ## 输出结构
 
@@ -495,10 +495,10 @@ Excel 中 `页面布局 → 打印标题 → 顶端标题行` 填 `$1:$1`，保�
 拖入Excel转PDF.bat  拖放入口：把 xlsx 拖到它图标上即可
 pyproject.toml     打包配置（pip/PyPI、命令入口 xlsx2pdf、可选依赖 stamp）
 Dockerfile         无头容器：LibreOffice + 中文字体 + xlsx2pdf
-xlsx2pdf.py        兼容旧入口；实际实现位于 src/xlsx2pdf/
-src/xlsx2pdf/
+xlsx2pdf.py        兼容旧入口；实际实现位于 src/northbound_xlsx2pdf/
+src/northbound_xlsx2pdf/
   __init__.py      版本号、convert() / Xlsx2PdfError 导出
-  __main__.py      python -m xlsx2pdf
+  __main__.py      python -m northbound_xlsx2pdf
   cli.py           主入口：环境探测、引擎调度、合并、叠印、配置与报告、Python API
   lo_export.py     UNO 导出器（由 LibreOffice 可用 python 执行）
   wps_fonts.py     字体兼容：系统字体枚举、映射表、副本字体重写、工作表选择器
@@ -517,7 +517,7 @@ sample/
   示例报表.xlsx         示例文件，可直接用于试跑
 ```
 
-`src/xlsx2pdf/` 包目录需与 `xlsx2pdf.py` 位于同一层级；`_lo_export.py`、`_wps_fonts.py`
+`src/northbound_xlsx2pdf/` 包目录需与 `xlsx2pdf.py` 位于同一层级；`_lo_export.py`、`_wps_fonts.py`
 为兼容旧脚本的转发入口。Linux 发行版打包的 LibreOffice 若没有内置 python，请安装
 `python3-uno`（Debian/Ubuntu：`sudo apt install python3-uno`），程序会自动探测带 `uno` 的
 系统 `python3`。
