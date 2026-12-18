@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xlsx2pdf"
+version = "1.1.0"
+description = "Convert Excel workbooks to PDF per worksheet with WPS/CJK font fixes, merging, batch conversion and reports (LibreOffice + pypdf)."
+readme = "README_EN.md"
+requires-python = ">=3.8"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "northbound-fox" }]
+keywords = [
+    "excel", "xlsx", "xlsm", "pdf", "wps", "libreoffice", "chinese",
+    "spreadsheet", "converter", "batch-conversion",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Office Suites",
+    "Topic :: Utilities",
+]
+dependencies = [
+    "pypdf>=4.0",
+    "openpyxl>=3.1",
+]
+
+[project.optional-dependencies]
+stamp = ["pymupdf>=1.24"]
+dev = ["build", "twine", "setuptools>=77.0"]
+
+[project.scripts]
+xlsx2pdf = "xlsx2pdf.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/northbound-fox/xlsx2pdf"
+Repository = "https://github.com/northbound-fox/xlsx2pdf"
+Issues = "https://github.com/northbound-fox/xlsx2pdf/issues"
+Changelog = "https://github.com/northbound-fox/xlsx2pdf/blob/main/CHANGELOG.md"
+Releases = "https://github.com/northbound-fox/xlsx2pdf/releases"
+
+[tool.setuptools.packages.find]
+where = ["src"]

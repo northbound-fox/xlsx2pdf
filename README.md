@@ -1,7 +1,16 @@
 # xlsx2pdf —— Excel 按工作表拆分导出 PDF 并合并
 
+[![CI](https://github.com/northbound-fox/xlsx2pdf/actions/workflows/ci.yml/badge.svg)](https://github.com/northbound-fox/xlsx2pdf/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/northbound-fox/xlsx2pdf)](https://github.com/northbound-fox/xlsx2pdf/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.8%2B-blue.svg)](pyproject.toml)
+
+**English:** [README_EN.md](README_EN.md) · **Release ZIP:** 双击 `拖入Excel转PDF.bat` 即用
+
 把一份 Excel 工作簿的**每个工作表**分别导出成独立 PDF，再按原顺序合并成**一份完整 PDF**。
 引擎为 LibreOffice（headless + UNO），**不需要安装 Microsoft Office**；合并使用 pypdf。
+
+![xlsx2pdf 导出示例](docs/demo.png)
 
 ## 下载免安装压缩包（推荐普通用户）
 
@@ -10,8 +19,51 @@
 
 - 压缩包免去 Git 克隆、手动安装 Python 包等步骤；首次运行 bat 会自动安装 `pypdf`、`openpyxl`；
 - 仍需本机已安装 **Python 3.8+** 与 **LibreOffice**（压缩包不包含这两个运行时）；
-- 压缩包内含 `使用说明.txt`、`README.md`、示例文件与 `requirements.txt`；
+- 压缩包内含 `使用说明.txt`、`README.md`、`README_EN.md`、示例文件与 `requirements.txt`；
 - 详细步骤与命令行用法见 [使用说明.txt](使用说明.txt)。
+
+### 其他安装方式
+
+```bash
+# 直接从 GitHub 安装为命令（含可选叠印扩展）
+pip install "xlsx2pdf @ git+https://github.com/northbound-fox/xlsx2pdf.git"
+pip install "xlsx2pdf[stamp] @ git+https://github.com/northbound-fox/xlsx2pdf.git"
+
+# 或下载 Release 里的 wheel 安装（版本号按实际替换）
+pip install xlsx2pdf-1.1.0-py3-none-any.whl
+pip install pymupdf        # 可选：页眉/页脚/页码/水印
+
+# 安装后可直接使用控制台命令
+xlsx2pdf 报表.xlsx
+xlsx2pdf --version
+
+# Docker（内置 LibreOffice + 中文字体；INSTALL_STAMP=1 可加入叠印能力）
+docker build -t xlsx2pdf .
+docker run --rm -v "$PWD:/work" xlsx2pdf /work/报表.xlsx
+```
+
+> PyPI 打包元数据已就绪（`pyproject.toml`）；需维护者在 PyPI/Trusted Publishing 配置后启用
+> `pip install xlsx2pdf`。在此之前请使用 GitHub 安装、Release wheel 或 Docker。
+
+### Python API
+
+```python
+from xlsx2pdf import convert
+
+report = convert(
+    "报表.xlsx",
+    output="最终版.pdf",
+    sheets=["1", "3-5"],
+    fit="width",
+    landscape="force",
+    page_number=True,
+    watermark="内部资料",
+)
+print(report["merged"]["path"], report["summary"]["pages"])
+```
+
+`convert()` 参数与命令行同名（下划线/连字符均可），返回导出报告字典；失败抛出
+`xlsx2pdf.Xlsx2PdfError`（含 `.report`、`.returncode`）。
 
 ## 输出结构
 
@@ -33,9 +85,9 @@
 
 | 依赖 | 说明 |
 |---|---|
-| Windows / macOS / Linux | 已在 Windows + LibreOffice 26.2 上验证 |
-| LibreOffice | 提供导出引擎，脚本自动探测安装路径 |
-| Python 3.8+ | 运行脚本，依赖见 `requirements.txt` |
+| Windows / macOS / Linux | Windows 已实测；Linux/macOS 通过 CI 与 `python3-uno` 支持 |
+| LibreOffice | 提供导出引擎，脚本自动探测安装路径（含 Ubuntu/Debian/snap/Homebrew 常见路径） |
+| Python 3.8+ | 运行脚本或安装 `xlsx2pdf` 包；依赖见 `requirements.txt` |
 | openpyxl | 公式缓存值回填、符号字体纠偏、`--list-sheets` 需要 |
 | pymupdf（可选） | 仅使用页眉/页脚/页码/水印时需要：`pip install pymupdf` |
 
@@ -441,11 +493,20 @@ Excel 中 `页面布局 → 打印标题 → 顶端标题行` 填 `$1:$1`，保�
 
 ```
 拖入Excel转PDF.bat  拖放入口：把 xlsx 拖到它图标上即可
-xlsx2pdf.py       主入口：环境探测、启动引擎、调度导出、合并 PDF、叠印与报告
-_lo_export.py     UNO 导出器，由 LibreOffice 自带 python 执行（依赖 uno 模块）
-_wps_fonts.py     字体兼容工具：系统字体枚举、映射表、副本字体重写、工作表选择器
+pyproject.toml     打包配置（pip/PyPI、命令入口 xlsx2pdf、可选依赖 stamp）
+Dockerfile         无头容器：LibreOffice + 中文字体 + xlsx2pdf
+xlsx2pdf.py        兼容旧入口；实际实现位于 src/xlsx2pdf/
+src/xlsx2pdf/
+  __init__.py      版本号、convert() / Xlsx2PdfError 导出
+  __main__.py      python -m xlsx2pdf
+  cli.py           主入口：环境探测、引擎调度、合并、叠印、配置与报告、Python API
+  lo_export.py     UNO 导出器（由 LibreOffice 可用 python 执行）
+  wps_fonts.py     字体兼容：系统字体枚举、映射表、副本字体重写、工作表选择器
 使用说明.txt       面向普通用户的快速上手说明（随 Release 压缩包分发）
+README_EN.md       英文说明（PyPI 项目描述）
 CHANGELOG.md      版本更新记录
+CONTRIBUTING.md / SECURITY.md   贡献指南与安全策略
+docs/demo.png      README 演示截图
 scripts/
   build_release.py  构建 GitHub Releases 免安装压缩包
 tests/
@@ -456,7 +517,10 @@ sample/
   示例报表.xlsx         示例文件，可直接用于试跑
 ```
 
-`_lo_export.py` 与 `_wps_fonts.py` 必须与 `xlsx2pdf.py` 放在同一目录，无需手动运行。
+`src/xlsx2pdf/` 包目录需与 `xlsx2pdf.py` 位于同一层级；`_lo_export.py`、`_wps_fonts.py`
+为兼容旧脚本的转发入口。Linux 发行版打包的 LibreOffice 若没有内置 python，请安装
+`python3-uno`（Debian/Ubuntu：`sudo apt install python3-uno`），程序会自动探测带 `uno` 的
+系统 `python3`。
 `拖入Excel转PDF.bat` 若被单独复制到别处（如桌面），会先找同级目录，
 再回退到 `%USERPROFILE%\Desktop\WorkBuddy\xlsx2pdf\` 下的主脚本。
 

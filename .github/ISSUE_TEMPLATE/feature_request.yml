@@ -1,0 +1,29 @@
+name: Feature request
+description: Suggest a new feature or improvement
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Use case / problem
+      description: What workflow or pain point should this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: CLI flags, API, config or behavior you have in mind
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Sheet selection / page layout
+        - Fonts / WPS compatibility
+        - PDF output / stamps / bookmarks
+        - Batch / performance
+        - Packaging / Docker / CI
+        - Documentation
+        - Other

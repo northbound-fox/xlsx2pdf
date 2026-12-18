@@ -20,11 +20,13 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
 
-import _wps_fonts  # noqa: E402
-import xlsx2pdf  # noqa: E402
+import xlsx2pdf as xlsx2pdf_pkg  # noqa: E402
+from xlsx2pdf import cli as xlsx2pdf  # noqa: E402
+from xlsx2pdf import wps_fonts as _wps_fonts  # noqa: E402
 
 
 def _soffice_or_none():
@@ -41,6 +43,16 @@ try:
     HAS_DEPS = True
 except ImportError:
     HAS_DEPS = False
+
+try:
+    import pymupdf  # noqa: F401
+    HAS_PYMUPDF = True
+except ImportError:
+    try:
+        import fitz  # noqa: F401
+        HAS_PYMUPDF = True
+    except ImportError:
+        HAS_PYMUPDF = False
 
 
 def _make_test_workbook(path):
@@ -230,7 +242,7 @@ class SheetSelectorTests(unittest.TestCase):
 
     def test_apply_sheet_overrides(self):
         import argparse
-        import _lo_export
+        from xlsx2pdf import lo_export as _lo_export
 
         base = argparse.Namespace(
             fit="auto", scale=100, paper="auto", landscape="auto",
@@ -296,6 +308,34 @@ class FeatureUnitTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_convert_api_option_normalization(self):
+        self.assertEqual(xlsx2pdf._options_to_argv({}), [])
+        argv = xlsx2pdf._options_to_argv({
+            "sheets": ["1", "3-5"],
+            "exclude_sheets": ["草稿"],
+            "no_merge": True,
+            "page_number": True,
+            "skip-empty": True,
+            "font_map": {"宋体": "SimSun"},
+            "margin": 1.5,
+            "header": None,
+            "center": False,
+        })
+        self.assertEqual(argv[:2], ["--sheets", "1,3-5"])
+        self.assertIn("--exclude-sheets", argv)
+        self.assertIn("--no-merge", argv)
+        self.assertIn("--page-number", argv)
+        self.assertIn("--skip-empty", argv)
+        self.assertIn("--font-map", argv)
+        self.assertIn("宋体=SimSun", argv)
+        self.assertIn("--margin", argv)
+        self.assertIn("1.5", argv)
+        self.assertNotIn("--header", argv)
+        self.assertNotIn("--center", argv)
+        with self.assertRaises(ValueError):
+            xlsx2pdf._options_to_argv({"input": "x.xlsx"})
+        self.assertRegex(xlsx2pdf_pkg.__version__, r"^\d+\.\d+\.\d+")
+
     def test_report_paths_and_stamp_text(self):
         import argparse
 
@@ -339,6 +379,7 @@ class EndToEndTests(unittest.TestCase):
             text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout,
         )
 
+    @unittest.skipUnless(HAS_PYMUPDF, "需要可选依赖 pymupdf 才能测试叠印功能")
     def test_fonts_selectors_stamps_and_report(self):
         outdir = self.root / "out"
         report = self.root / "report.json"
@@ -399,9 +440,11 @@ class EndToEndTests(unittest.TestCase):
         except ImportError:
             pass
 
-        # 字体报告：应规范了宋体/黑体/缺失字体
+        # 字体报告：应规范了宋体/黑体/缺失字体（具体目标取决于本机已安装字体）
         replaced_from = {r["from"]: r["to"] for r in data["fonts"]["replaced"]}
-        self.assertEqual(replaced_from.get("宋体"), "SimSun")
+        installed = _wps_fonts.get_installed_fonts()
+        expected_song = _wps_fonts.resolve_font("宋体", installed)[0]
+        self.assertEqual(replaced_from.get("宋体"), expected_song)
 
     def test_list_sheets_and_config_per_sheet_override(self):
         proc = self._run(self.xlsx, "--list-sheets")
@@ -441,6 +484,20 @@ class EndToEndTests(unittest.TestCase):
         self.assertIsNotNone(data_pdf)
         box = PdfReader(str(data_pdf)).pages[0].mediabox
         self.assertLess(float(box.width), 700)       # A4 纵向约 595pt
+
+    def test_convert_api(self):
+        from xlsx2pdf import convert
+
+        outdir = self.root / "api_out"
+        report = convert(
+            self.xlsx, outdir=outdir, sheets=["1"], no_merge=True, skip_hidden=True
+        )
+        self.assertEqual([s["name"] for s in report["sheets"]], ["数据"])
+        self.assertGreater(report["summary"]["font_fixed"], 0)
+        self.assertLessEqual(len(report["font_audit"]), 1)
+        self.assertTrue(any(outdir.glob("01_数据.pdf")))
+        with self.assertRaises(ValueError):
+            convert(self.xlsx, input="bad")
 
     def test_batch_directory_parallel_and_per_file_reports(self):
         batch = self.root / "批量"

@@ -21,7 +21,10 @@ lo_profile_*/
 
 # 构建产物
 dist/
+build/
 *.zip
+*.whl
+*.tar.gz
 
 # 编辑器/系统
 .idea/

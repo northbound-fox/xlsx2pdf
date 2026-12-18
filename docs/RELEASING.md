@@ -1,0 +1,55 @@
+# 发布流程（维护者）
+
+## 1. 版本号
+
+同步修改：
+
+- `src/xlsx2pdf/__init__.py` 的 `__version__`
+- `pyproject.toml` 的 `project.version`
+- `CHANGELOG.md` 增加对应版本段落
+
+## 2. 本地验证
+
+```bash
+python -m unittest discover -s tests -v
+python -m build                         # dist/*.whl + *.tar.gz
+python scripts/build_release.py vX.Y.Z  # dist/xlsx2pdf-X.Y.Z.zip
+```
+
+建议在全新虚拟环境安装 wheel 后执行 `xlsx2pdf --version` 与一次示例转换（见 CI）。
+
+## 3. 自动发布（GitHub Actions）
+
+`.github/workflows/release.yml` 在推送 `v*` 标签（或手动 `workflow_dispatch`）时：
+
+1. Ubuntu + LibreOffice + 中文字体环境运行全部测试；
+2. 构建 sdist、wheel 与免安装 zip；
+3. 创建/更新 GitHub Release 并上传 `*.zip`、`*.whl`、`*.tar.gz`；
+4. 构建并推送 GHCR 镜像 `ghcr.io/<owner>/xlsx2pdf`（核心镜像，`INSTALL_STAMP=0`）；
+5. 可选发布 PyPI（需以下配置）。
+
+```bash
+git tag -a v1.1.0 -m "xlsx2pdf v1.1.0"
+git push origin v1.1.0
+```
+
+## 4. 启用 PyPI Trusted Publishing（可选）
+
+无需保存 PyPI Token：
+
+1. 在 PyPI 账户的 **Publishing / Trusted Publishers** 新增 GitHub Publisher：
+   - Owner: `northbound-fox`
+   - Repository: `xlsx2pdf`
+   - Workflow name: `release.yml`
+   - Environment: `pypi`
+2. 在 GitHub 仓库 **Settings → Environments** 新建 `pypi` 环境；
+3. 在 **Settings → Variables → Actions** 新建仓库变量 `PYPI_PUBLISH=true`。
+
+满足以上条件后，release 工作流的 `pypi` 任务会自动发布。未配置前该任务自动跳过。
+
+## 5. 注意事项
+
+- 可选叠印功能依赖 PyMuPDF（AGPL-3.0 或商业许可）。本地核心 wheel / zip / GHCR 默认镜像
+  不带 PyMuPDF；Docker 可加 `--build-arg INSTALL_STAMP=1` 自行构建完整版。
+- 提交新增/修改的工作流文件需要 GitHub 凭据具备 `workflow` 权限：
+  `gh auth refresh -h github.com -s workflow`。

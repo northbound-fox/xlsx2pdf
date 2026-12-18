@@ -1,0 +1,16 @@
+.git
+.github
+.workbuddy
+__pycache__
+*.py[cod]
+*.egg-info
+.venv
+venv
+dist
+build
+sample
+tests
+docs
+转换日志.txt
+*.zip
+*.pdf

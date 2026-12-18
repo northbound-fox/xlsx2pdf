@@ -1,5 +1,23 @@
 # 更新记录
 
+## v1.1.0（2026-12-18）
+
+### 打包与集成
+- 重构为标准 `src/xlsx2pdf/` 包布局，新增 `pyproject.toml`，支持 `pip install` / `pipx install`、
+  `xlsx2pdf` 控制台命令与 `python -m xlsx2pdf`；旧根目录脚本保留为兼容入口。
+- 新增 Python API：`xlsx2pdf.convert(path, output=..., outdir=..., **options)`，返回报告字典，
+  失败抛出 `Xlsx2PdfError`（含 `.report`、`.returncode`），版本号 `xlsx2pdf --version`。
+- 新增 `Dockerfile` / `.dockerignore`：内置 Debian LibreOffice Calc、`python3-uno` 与
+  `fonts-noto-cjk`/`fonts-wqy-microhei`；`INSTALL_STAMP=1` 可按需加入 PyMuPDF 叠印能力。
+- 新增 CI（Ubuntu 3.8/3.13 + Windows 3.13）与 Release 工作流（构建 wheel/sdist/zip、
+  发布 GitHub Release、可选 GHCR 镜像与 PyPI Trusted Publishing）。
+- 修复 Linux 下 `find_lo_python()`：当 LibreOffice 无内置 python 时自动探测带 `uno` 的系统
+  `python3`（Debian/Ubuntu 的 `python3-uno`），并补充 snap/flatpak/Homebrew/hash 等 `soffice` 候选路径。
+
+### 文档与社区
+- 新增英文 `README_EN.md`（PyPI 长描述）、`docs/demo.png` 演示截图；
+- 新增 `CONTRIBUTING.md`、`SECURITY.md`、Issue 表单与 PR 模板；README 补充 badges、安装方式与 API 示例。
+
 ## v1.0.0（2026-12-18）
 
 首个公开版本。
