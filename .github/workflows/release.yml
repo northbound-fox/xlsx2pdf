@@ -131,6 +131,7 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: pypi_dist/
+          skip-existing: true
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -139,12 +140,20 @@ jobs:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           VERSION="${TAG#v}"
-          for i in 1 2 3 4 5; do
-            if python -m pip install --quiet "northbound-xlsx2pdf==${VERSION}"; then
+          ok=0
+          for i in $(seq 1 18); do
+            if python -m pip install --quiet --no-cache-dir --index-url https://pypi.org/simple \
+                "northbound-xlsx2pdf==${VERSION}"; then
+              ok=1
               break
             fi
-            sleep 5
+            echo "Waiting for PyPI simple index to expose ${VERSION} (attempt ${i}/18)..."
+            sleep 10
           done
+          if [ "$ok" != "1" ]; then
+            echo "Timed out waiting for northbound-xlsx2pdf==${VERSION} on PyPI"
+            exit 1
+          fi
           xlsx2pdf --version
           python -c "from northbound_xlsx2pdf import convert, Xlsx2PdfError; print('import ok:', convert.__module__)"
 
