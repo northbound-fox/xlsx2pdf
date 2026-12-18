@@ -594,6 +594,7 @@ class Wave2EndToEndTests(unittest.TestCase):
             [sys.executable, str(ROOT / "xlsx2pdf.py"), str(self.tmp / "no.xlsx"), "--quiet"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace",
+            env=dict(os.environ, PYTHONIOENCODING="utf-8"),
         )
         self.assertEqual(missing.returncode, 1)
         self.assertEqual(missing.stdout.strip(), "")
