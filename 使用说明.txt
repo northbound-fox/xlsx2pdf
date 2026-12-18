@@ -39,9 +39,14 @@ xlsx2pdf 免安装压缩包 使用说明
     --skip-empty               跳过空白工作表
     --list-sheets              只查看工作表列表，不转换
     --fit width|both|none      缩放：一页宽 / 整表一页 / 不缩放
-    --paper a4|a3|letter       纸张
+    --paper a4|a3|a5|b5|letter|legal  纸张
     --landscape force|portrait 横向 / 纵向
+    --repeat-header 1:1        跨页重复表头行（未设置打印标题的表生效）
+    --auto-layout              按列宽自动选择横向/一页宽
+    --auto-width               按内容自动调整列宽
     --margin 1.5               页边距（cm）
+    --quiet / --verbose        只报错误 / 显示各阶段耗时
+    --no-audit                 跳过导出后的 PDF 错误值与字体审计
     --page-range 1-2           每个工作表只保留指定页
     --upgrade-xls              老 .xls 先自动另存为临时 .xlsx
     --reuse-soffice            多文件复用同一个 LibreOffice 实例

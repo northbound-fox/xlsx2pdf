@@ -203,11 +203,18 @@ xlsx2pdf 报表.xlsx --soffice-port 2002
 | `--recursive` | 传入目录时递归查找子目录里的 Excel 文件 |
 | `--fit` | `auto`（默认，见下）/ `none` 完全不动 / `width` 强制一页宽 / `both` 整表压进一页 / `scale` 指定百分比 |
 | `--scale` | `--fit scale` 时的百分比，10–400 |
-| `--paper` | `auto`（默认，沿用源文件）/ `a4` / `a3` / `letter` |
+| `--paper` | `auto`（默认，沿用源文件）/ `a4` / `a3` / `a5` / `b5` / `letter` / `legal` |
 | `--landscape` | `auto`（默认，沿用源文件）/ `force` 全部横向 / `portrait` 全部纵向 |
+| `--repeat-header` | 跨页时重复打印表头行，可写 `1:1`、`1:2`、`1`（默认 `1:1`）；仅对未设置打印标题行的表生效，不写则沿用源文件 |
+| `--auto-layout` | 按已用列宽自动选择横向/一页宽（默认关闭，完全沿用源文件页面设置） |
+| `--min-scale` | `--auto-layout` 预计缩放低于该比例（0~1，默认 `0.5`）时给出可读性警告 |
+| `--auto-width` | 导出前按内容自动调整已用列宽（OptimalWidth，默认关闭，不改源文件） |
 | `--margin` | 页边距，单位 cm，四边相同 |
 | `--center` | 内容在页面上水平居中 |
 | `--no-header-footer` | 不输出页眉页脚（默认沿用源文件） |
+| `--no-audit` | 跳过导出后的 PDF 错误值与字体审计扫描（只统计页数；默认执行审计） |
+| `--quiet` | 只输出错误信息（写 stderr），抑制进度与提示 |
+| `--verbose` | 输出各阶段耗时（预读/导出/合并/叠印/审计）与并行逐行进度 |
 | `--no-merge` | 只输出分表，不合并 |
 | `--no-bookmarks` | 合并不生成书签目录 |
 | `--recalc` | 强制重算全部公式（**默认不重算**，见下节） |
@@ -229,7 +236,42 @@ xlsx2pdf 报表.xlsx --soffice-port 2002
 | `--config` | 读取 JSON 配置文件（`options` 默认参数 + `sheet_overrides` 分表页面设置） |
 | `--jobs` | 同时转换几个文件：`0` 自动（默认，多文件时最多 4 个并发）/ `1` 逐个转换 / `N` 最多 N 个 |
 | `--keep-temp` | 保留中间产物便于排查 |
-| `--timeout` | 整体超时秒数，默认 1800 |
+| `--timeout` | 单文件总超时预算秒数（默认 1800），覆盖导出与后处理阶段；预读阶段不中断 |
+
+## 性能与排版增强（v1.3.x 优化批次）
+
+### 性能优化
+
+- **预读分析只读流式化**：`analyze_source()` 改用 openpyxl `read_only=True` 成对迭代（公式视图 + 数值视图同一行对齐），不再随机坐标访问；按开关按需执行（`--no-cache-fallback` / `--no-font-fix` 跳过对应扫描），并只扫描 `--sheets` 选中的工作表。
+- **字体解析缓存**：字体名解析映射预构建并 memo；系统字体枚举进程内缓存；`--font-overrides.json` 由导出器复用本次字体规范化结果选择默认中文字体，避免二次枚举。
+- **副本字体重写流式化**：`rewrite_xlsx_fonts()` 对图片/嵌入对象等非目标 zip 条目直接流式拷贝，不再整块读入内存；无字体需要替换时原文件保持不变。
+- **PDF 后处理单通道**：`inspect_pdf()` 一次打开同时获取页数、Excel 错误值与字体审计；`--no-audit` 可跳过文本/字体扫描；Reader 均显式关闭。
+- **合并写盘去双缓冲**：合并 PDF 直接流式写入目标文件（不再整份序列化进 `BytesIO`），保留目标被占用时自动换名重试。
+- **环境探测缓存**：`find_soffice` / `find_lo_python` 结果进程内缓存。
+
+实测数据（Windows + Python 3.13 + LibreOffice 26.2，`scripts/benchmark.py --workload all --copies 3 --json ...`）：
+
+| 场景 | 优化前 | 优化后 | 变化 |
+|---|---|---|---|
+| 大表预读（3 表 × 20000 行 × 20 列，120 万单元格） | 13.79s / 峰值 RSS 1042.5MB | 8.81s / 69.5MB | 耗时 1.57×；峰值内存 **-93.3%** |
+| 示例报表预读（4 表 / 6 页） | 0.35s / 50.9MB | 0.29s / 46.7MB | 约 1.2× |
+| 批量 3 副本 serial（独立实例/文件） | 8.38s | 8.38s | 小文件耗时由 LibreOffice 启动主导 |
+| 批量 3 副本 reuse-soffice | 5.11s | 5.10s | 相对 serial 1.64× |
+| 批量 3 副本 parallel | 4.58s | 4.28s | 相对 serial **1.96×** |
+
+原始数据见 [docs/benchmarks/baseline.json](docs/benchmarks/baseline.json) 与 [docs/benchmarks/optimized.json](docs/benchmarks/optimized.json)。
+重新采集：`python scripts/benchmark.py --workload all --copies 3 --json docs/benchmarks/latest.json`（`--workload analyze|convert|all`，内存采样依赖可选 `psutil`，缺失时退回 `tracemalloc`）。
+
+### 排版与体验增强
+
+- **跨页重复表头**：`--repeat-header 1:1` 自动为未设置打印标题行的表设置重复行（基于 UNO `TitleRows`），默认行为不变；
+- **自适应排版**：`--auto-layout` 依据已用列总宽判断是否需要转横向或压到一页宽，`--min-scale` 低于阈值时提示可读性风险（例如超宽表预计缩放 11%）；
+- **自动列宽**：`--auto-width` 对已用列设置 `OptimalWidth`，改善无列宽信息或列宽过窄导致的换行/截断；
+- **空表判定更准确**：`--skip-empty` 基于 UNO `queryContentCells` 判断，忽略仅格式/边框的表与纯空白字符串，数值 `0` 与公式仍视为有内容；
+- **纸张扩展**：`--paper` 新增 `a5` / `b5` / `legal`；
+- **静默与详细模式**：`--quiet` 仅输出错误（stderr）；`--verbose` 输出各阶段耗时，并行模式下逐行流式打印各文件进度；
+- **修复**：`--landscape force` / `portrait` 在 `--paper auto` 下仅改方向标志而未同步页面宽高，导致 PDF 实际仍为纵向的问题；`scan_pdf_errors` 补充 `#CALC!`，字体审计支持从页面树继承的 Resources；
+- **Python API 对齐**：`convert()` 现支持 `log_file`、`list_sheets`、`reuse_soffice`、`jobs`、`soffice_port`，非 `SystemExit` 异常统一包装为 `Xlsx2PdfError`；`--no-merge` 报告补齐页数与总页数；预读失败给出明确警告。
 
 ## 公式与 `#NAME?`（重要）
 
@@ -551,7 +593,10 @@ scripts/
   benchmark.py      独立实例/共享实例/并行模式耗时基准
   verify_pypi.py    全新虚拟环境从 PyPI 安装并做最小转换验证
 tests/
-  test_wps_compat.py  字体兼容与新增功能自动化测试（unittest）
+  test_wps_compat.py     字体兼容与新增功能自动化测试（unittest）
+  test_optimizations.py  预读/字体缓存/PDF 管线/API 一致性/Wave2 功能测试
+docs/
+  benchmarks/            基准测试基线（baseline.json）与优化后（optimized.json）数据
 sample/
   make_sample.py       生成示例工作簿（含格式、图表、隐藏表）
   make_layout_test.py  生成版面测试工作簿（横/纵、A3/A4、缩放、打印区域、分页符）

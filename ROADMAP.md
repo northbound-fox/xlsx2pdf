@@ -22,7 +22,14 @@ Items marked ✅ are shipped, 🚧 in progress / partial, and ⏳ planned.
 - ✅ Date/time formula cache fallback, `.xls` auto-upgrade (`--upgrade-xls`)
 - ✅ Image/logo watermark, per-sheet page range export
 - ✅ LibreOffice instance reuse (`--reuse-soffice`, `--soffice-port`) and
-  benchmark script
+  benchmark script (now with JSON output, analysis workload and peak-RSS sampling)
+- ✅ Performance: read-only paired pre-analysis (large-table peak RSS ~1GB → ~70MB),
+  cached font resolution, streaming zip rewrite, single-pass PDF inspection,
+  direct-to-file merge, `--no-audit`, `--quiet` / `--verbose`
+- ✅ Layout enhancements: `--repeat-header`, `--auto-layout` / `--min-scale`,
+  `--auto-width`, paper sizes `a5` / `b5` / `legal`, robust `--skip-empty`
+- ✅ Python API parity (`log_file`, `list_sheets`, `reuse_soffice`, `jobs`,
+  `soffice_port`, `Xlsx2PdfError` wrapping)
 
 ## Next
 

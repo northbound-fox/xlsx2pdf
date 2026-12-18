@@ -16,6 +16,7 @@ _wps_fonts.py —— WPS / Excel 字体兼容工具（纯标准库，可被主�
 只依赖标准库，避免给项目引入额外依赖。
 """
 
+import functools
 import html
 import os
 import re
@@ -25,6 +26,14 @@ import tempfile
 import zipfile
 from collections import Counter
 from xml.sax.saxutils import escape as _xml_escape
+
+# CJK / 全角标点范围（供 needs_* 判定与字体解析复用）
+_CJK_RE = re.compile(r"[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]")
+# 符号字体误用判定：>=U+2000 的通用符号/CJK/全角，以及 Latin-1 里的 ±×÷¬；
+# 排除 ASCII 与 PUA（Wingdings 专用字符）。
+_SYMBOL_TEXT_RE = re.compile(
+    r"[\u2000-\ud7ff\uf900-\uffff\U00010000-\U0010ffff\u00b1\u00d7\u00f7\u00ac]"
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -105,6 +114,7 @@ def _casefold_map(installed):
     return {str(k).strip().casefold(): str(k).strip() for k in values}
 
 
+@functools.lru_cache(maxsize=512)
 def _chain_lookup(name):
     if name in FONT_CHAINS:
         return FONT_CHAINS[name]
@@ -130,6 +140,16 @@ def default_cjk_name(installed=None):
     return None
 
 
+@functools.lru_cache(maxsize=256)
+def _is_symbol_font_name(low):
+    if low.startswith("symbol") or low.startswith("wingdings") or low.startswith("webdings"):
+        return True
+    return low in {
+        "marlett", "mt extra", "mtextra", "zapf dingbats",
+        "bookshelf symbol 7", "ms outlook", "ms reference specialty",
+    }
+
+
 def is_symbol_font(name):
     """是否 WPS/Office 常见的符号/图标字体。"""
     if not name:
@@ -137,12 +157,7 @@ def is_symbol_font(name):
     low = str(name).strip().lstrip("@").casefold()
     if not low:
         return False
-    if low.startswith("symbol") or low.startswith("wingdings") or low.startswith("webdings"):
-        return True
-    return low in {
-        "marlett", "mt extra", "mtextra", "zapf dingbats",
-        "bookshelf symbol 7", "ms outlook", "ms reference specialty",
-    }
+    return _is_symbol_font_name(low)
 
 
 def needs_asian_override(text, font_name):
@@ -158,10 +173,7 @@ def needs_asian_override(text, font_name):
         return False  # 符号字体由 needs_cjk_override 全槽位处理
     if _chain_lookup(stripped) is not None or _has_cjk(stripped):
         return False  # 本身就是中文字体
-    for ch in str(text):
-        if _has_cjk(ch):
-            return True
-    return False
+    return bool(_CJK_RE.search(str(text)))
 
 
 def needs_cjk_override(text, font_name):
@@ -173,17 +185,7 @@ def needs_cjk_override(text, font_name):
     """
     if not text or not is_symbol_font(font_name):
         return False
-    for ch in str(text):
-        o = ord(ch)
-        if o < 128:
-            continue
-        if 0xE000 <= o <= 0xF8FF:      # PUA：Wingdings 专用字符
-            continue
-        if o >= 0x2000:                # CJK、全角、通用符号、箭头、①、㎡ 等
-            return True
-        if ch in "±×÷¬":
-            return True
-    return False
+    return bool(_SYMBOL_TEXT_RE.search(str(text)))
 
 
 # --------------------------------------------------------------------------- #
@@ -246,8 +248,10 @@ def _fonts_fc_list():
     return names
 
 
-def get_installed_fonts():
-    """返回 {大小写折叠后的字体名: 原名} 的字典。无法枚举时返回 {}。"""
+_INSTALLED_FONTS_CACHE = None
+
+
+def _get_installed_fonts_uncached():
     raw = []
     if os.name == "nt":
         raw = _fonts_windows()
@@ -264,19 +268,50 @@ def get_installed_fonts():
     return result
 
 
+def get_installed_fonts():
+    """返回 {大小写折叠后的字体名: 原名} 的字典。无法枚举时返回 {}。
+
+    结果在进程内缓存，避免多文件场景重复读取注册表 / 调用 fc-list；
+    安装新字体后如在同一进程内需要刷新，可调用 clear_font_cache()。
+    """
+    global _INSTALLED_FONTS_CACHE
+    if _INSTALLED_FONTS_CACHE is None:
+        _INSTALLED_FONTS_CACHE = _get_installed_fonts_uncached()
+    return _INSTALLED_FONTS_CACHE
+
+
+def clear_font_cache():
+    """清空进程内系统字体缓存（测试或运行中安装字体后使用）。"""
+    global _INSTALLED_FONTS_CACHE
+    _INSTALLED_FONTS_CACHE = None
+
+
+def _prepare_font_maps(installed, extra_map=None):
+    """预构建大小写折叠映射，避免每次解析字体时重复建表。"""
+    cmap = _casefold_map(installed) if installed else {}
+    emap = {}
+    if extra_map:
+        emap = {str(k).strip().casefold(): str(v).strip() for k, v in extra_map.items()}
+    return cmap, emap
+
+
 def resolve_font(name, installed, extra_map=None):
     """把字体名解析为系统可用的字体名。
 
     返回 (target, status)：
       status: kept / aliased / fallback / latin_missing / empty
     """
+    cmap, emap = _prepare_font_maps(installed, extra_map)
+    return _resolve_font_prepared(name, cmap, emap)
+
+
+def _resolve_font_prepared(name, cmap, emap):
     raw = (name or "").strip()
     if not raw:
         return None, "empty"
 
     # 用户显式映射优先（--font-map / 配置文件）
-    if extra_map:
-        emap = {str(k).strip().casefold(): str(v).strip() for k, v in extra_map.items()}
+    if emap:
         hit = emap.get(raw.casefold())
         if hit:
             return hit, "aliased"
@@ -288,8 +323,7 @@ def resolve_font(name, installed, extra_map=None):
     stripped = raw.lstrip("@").strip()
     chain = _chain_lookup(stripped)
 
-    if installed:
-        cmap = _casefold_map(installed)
+    if cmap:
         if chain:
             for cand in chain:
                 hit = cmap.get(cand.casefold())
@@ -328,11 +362,7 @@ def resolve_font(name, installed, extra_map=None):
 
 
 def _has_cjk(text):
-    for ch in text:
-        o = ord(ch)
-        if 0x2E80 <= o <= 0x9FFF or 0xF900 <= o <= 0xFAFF or 0xFF00 <= o <= 0xFFEF:
-            return True
-    return False
+    return bool(_CJK_RE.search(str(text)))
 
 
 # --------------------------------------------------------------------------- #
@@ -349,27 +379,34 @@ _THEME_HANS_RE = re.compile(
 class _Collector:
     def __init__(self, installed, extra_map):
         self.installed = installed
-        self.extra_map = extra_map
+        self.cmap, self.emap = _prepare_font_maps(installed, extra_map)
         self.replacements = Counter()
         self.statuses = {}
         self.missing = set()
         self.default_cjk = default_cjk_name(installed) if installed else None
+        self._cache = {}
 
     def resolve(self, raw):
         # XML 里既可能是 &amp; 这类实体，也可能是 &#x5B8B; 这类数字字符引用
-        xml_raw = html.unescape(raw)
-        target, status = resolve_font(xml_raw, self.installed, self.extra_map)
-        if target is None:
-            self.missing.add(xml_raw)
-            return raw
-        if status == "latin_missing":
-            self.missing.add(xml_raw)
-            return raw
-        if target != xml_raw:
-            self.replacements[(xml_raw, target)] += 1
-            self.statuses[xml_raw] = status
-            return _xml_escape(target, {'"': "&quot;"})
-        return raw
+        cached = self._cache.get(raw)
+        if cached is None:
+            xml_raw = html.unescape(raw)
+            target, status = _resolve_font_prepared(xml_raw, self.cmap, self.emap)
+            if target is None or status == "latin_missing":
+                self.missing.add(xml_raw)
+                result, pair = raw, None
+            elif target != xml_raw:
+                result = _xml_escape(target, {'"': "&quot;"})
+                pair = (xml_raw, target)
+            else:
+                result, pair = raw, None
+            cached = (result, pair, status)
+            self._cache[raw] = cached
+        result, pair, status = cached
+        if pair is not None:
+            self.replacements[pair] += 1
+            self.statuses[pair[0]] = status
+        return result
 
 
 def _rewrite_attr(pattern, text, collector):
@@ -445,7 +482,6 @@ def rewrite_xlsx_fonts(path, extra_map=None):
                 zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zout:
             for item in zin.infolist():
                 name = item.filename
-                data = zin.read(name)
                 low = name.lower()
                 is_target = (
                     low == "xl/styles.xml"
@@ -453,24 +489,36 @@ def rewrite_xlsx_fonts(path, extra_map=None):
                     or (low.startswith("xl/theme/") and low.endswith(".xml"))
                     or (low.startswith("xl/worksheets/") and low.endswith(".xml"))
                 )
-                if is_target and not name.endswith("/"):
-                    try:
-                        text = data.decode("utf-8")
-                    except UnicodeDecodeError:
-                        text = None
-                    if text is not None:
-                        new = text
-                        if low == "xl/styles.xml":
-                            new = _rewrite_styles(text, collector)
-                        elif low.startswith("xl/theme/"):
-                            new = _rewrite_theme(text, collector)
-                        elif low == "xl/sharedstrings.xml" or low.startswith("xl/worksheets/"):
-                            new = _rewrite_attr(_RFONT_RE, text, collector)
-                        if new != text:
-                            data = new.encode("utf-8")
-                            rewritten.append(name)
+                if not is_target or name.endswith("/") or item.is_dir():
+                    # 非目标条目（图片/嵌入对象等）直接流式拷贝，不整块读入内存
+                    if name.endswith("/"):
+                        zout.writestr(item, b"")
+                    else:
+                        with zin.open(item, "r") as src_fh, zout.open(item, "w") as dst_fh:
+                            shutil.copyfileobj(src_fh, dst_fh, length=64 * 1024)
+                    continue
+                try:
+                    with zin.open(item, "r") as fh:
+                        data = fh.read()
+                    text = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    zout.writestr(item, data)
+                    continue
+                new = text
+                if low == "xl/styles.xml":
+                    new = _rewrite_styles(text, collector)
+                elif low.startswith("xl/theme/"):
+                    new = _rewrite_theme(text, collector)
+                elif low == "xl/sharedstrings.xml" or low.startswith("xl/worksheets/"):
+                    new = _rewrite_attr(_RFONT_RE, text, collector)
+                if new != text:
+                    data = new.encode("utf-8")
+                    rewritten.append(name)
                 zout.writestr(item, data)
-        os.replace(tmp_path, path)
+        if rewritten:
+            os.replace(tmp_path, path)
+        else:
+            os.remove(tmp_path)
     except Exception:
         try:
             os.remove(tmp_path)

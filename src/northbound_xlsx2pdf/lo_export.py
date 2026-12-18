@@ -39,6 +39,7 @@ import argparse
 import copy
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -55,6 +56,16 @@ try:
 except ImportError:
     uno = None
     PropertyValue = None
+
+try:
+    from com.sun.star.table import CellRangeAddress as _CellRangeAddress
+except Exception:  # 非 LibreOffice python（单元测试导入本模块）
+    _CellRangeAddress = None
+
+try:
+    from com.sun.star.sheet import CellFlags as _CellFlags
+except Exception:
+    _CellFlags = None
 
 UNO_HINT = "此脚本必须使用 LibreOffice 自带的 python 运行（需要 uno 模块）。\n"
 
@@ -75,7 +86,10 @@ _configure_stdio_safely()
 PAPERS = {
     "a4": (21000, 29700),      # 单位 1/100 mm，纵向
     "a3": (29700, 42000),
+    "a5": (14800, 21000),
+    "b5": (17600, 25000),
     "letter": (21590, 27940),
+    "legal": (21590, 35580),
 }
 
 # apply_overrides 可能改到的全部页面样式属性，导出后按此清单原样回写
@@ -273,9 +287,21 @@ def apply_cached_values(sheet, name, cache_map):
 def apply_overrides(style, args):
     """把命令行覆盖项写进一个页面样式。"""
     if args.landscape == "force":
+        # 实测 Calc 的 PDF 导出取 Width/Height 作为页面尺寸：仅改 IsLandscape 而不交换
+        # 宽高时，paper=auto 下仍会导出纵向页面；这里显式同步宽高。
+        was_landscape = bool(style.IsLandscape)
         style.IsLandscape = True
+        if args.paper == "auto" and not was_landscape:
+            w, h = style.Width, style.Height
+            if w < h:
+                style.Width, style.Height = h, w
     elif args.landscape == "portrait":
+        was_landscape = bool(style.IsLandscape)
         style.IsLandscape = False
+        if args.paper == "auto" and was_landscape:
+            w, h = style.Width, style.Height
+            if w > h:
+                style.Width, style.Height = h, w
 
     if args.paper != "auto":
         short, long_ = PAPERS[args.paper]
@@ -333,8 +359,60 @@ SHEET_OVERRIDE_KEYS = (
 )
 
 
+def _used_bounds(sheet):
+    """返回 (末行, 末列) 的 0 起始索引；失败返回 (0, 0)。"""
+    try:
+        cur = sheet.createCursor()
+        cur.gotoEndOfUsedArea(False)
+        addr = cur.getRangeAddress()
+        return int(addr.EndRow), int(addr.EndColumn)
+    except Exception:
+        return 0, 0
+
+
 def sheet_is_empty(sheet):
-    """用已用区域判断空表：仅 A1 为空且范围停在 A1 时视为空表。"""
+    """判断空表：忽略仅格式/边框，纯空白字符串视为空。
+
+    优先用 UNO queryContentCells(VALUE|DATETIME|STRING|FORMULA) 只检查含内容的区域，
+    避免原实现"已用区域超出 A1 即非空"把仅设置格式的表当作非空导出空白页。
+    区域过大时保守认为非空，防止逐格 RPC 拖慢导出。
+    """
+    if _CellFlags is not None:
+        try:
+            flags = (_CellFlags.VALUE | _CellFlags.DATETIME
+                     | _CellFlags.STRING | _CellFlags.FORMULA)
+            ranges = sheet.queryContentCells(flags)
+            addresses = ranges.getRangeAddresses()
+            if not addresses:
+                return True
+            checked = 0
+            for addr in addresses:
+                rows = int(addr.EndRow) - int(addr.StartRow) + 1
+                cols = int(addr.EndColumn) - int(addr.StartColumn) + 1
+                if rows * cols > 5000 or checked + rows * cols > 20000:
+                    return False
+                checked += rows * cols
+                for r in range(int(addr.StartRow), int(addr.EndRow) + 1):
+                    for c in range(int(addr.StartColumn), int(addr.EndColumn) + 1):
+                        try:
+                            cell = sheet.getCellByPosition(c, r)
+                            ctype_raw = cell.getType()
+                            ctype = str(getattr(ctype_raw, "value", ctype_raw)).upper()
+                            if ctype in ("VALUE", "FORMULA"):
+                                # 数值（含 0）或公式均视为有内容
+                                return False
+                            if ctype == "TEXT":
+                                text = cell.getString()
+                                if text and text.strip():
+                                    return False
+                            elif ctype and ctype != "EMPTY":
+                                return False
+                        except Exception:
+                            return False
+            return True
+        except Exception:
+            pass
+    # 兼容回退：旧判定逻辑（仅 A1 为空且范围停在 A1）
     try:
         cur = sheet.createCursor()
         cur.gotoEndOfUsedArea(False)
@@ -348,6 +426,176 @@ def sheet_is_empty(sheet):
         )
     except Exception:
         return False
+
+
+def parse_repeat_rows(spec):
+    """解析跨页重复表头行范围（1 起始），返回 0 起始的 (start_row, end_row)。"""
+    text = "1:1" if spec in (None, True) else str(spec).strip()
+    if not text:
+        text = "1:1"
+    match = re.fullmatch(r"\$?(\d+)(?:\s*(?::|-|~|～)\s*\$?(\d+))?", text)
+    if not match:
+        raise ValueError(
+            "无效的 --repeat-header 行范围：%r（示例：1:1、1:2、1）" % (spec,)
+        )
+    start = int(match.group(1))
+    end = int(match.group(2) if match.group(2) is not None else start)
+    if start < 1 or end < 1 or start > end:
+        raise ValueError("无效的 --repeat-header 行范围：%r（行号从 1 开始且起始不大于结束）" % (spec,))
+    return start - 1, end - 1
+
+
+def decide_auto_layout(paper_w, paper_h, left_margin, right_margin,
+                       is_landscape, content_width, fit_ratio=0.98):
+    """根据纸张与内容总宽决定是否转横向、是否压到一页宽（纯函数，便于单测）。
+
+    所有长度单位为 1/100 mm；返回 {"landscape": bool, "fit_width": bool, "est_scale": float}。
+    仅当横向可用宽度更大时才建议转横向；内容超出可用宽度时建议 fit_width，
+    est_scale 为预计缩放比例（<=1），供上层对超宽表给出可读性警告。
+    """
+    try:
+        paper_w = float(paper_w)
+        paper_h = float(paper_h)
+        content_width = float(content_width)
+        left_margin = float(left_margin or 0)
+        right_margin = float(right_margin or 0)
+    except (TypeError, ValueError):
+        return {"landscape": False, "fit_width": False, "est_scale": 1.0}
+    result = {"landscape": False, "fit_width": False, "est_scale": 1.0}
+    if content_width <= 0 or paper_w <= 0 or paper_h <= 0:
+        return result
+    long_side, short_side = max(paper_w, paper_h), min(paper_w, paper_h)
+    if is_landscape:
+        current_width, alt_width = long_side, short_side
+    else:
+        current_width, alt_width = short_side, long_side
+    usable_current = max(1.0, current_width - left_margin - right_margin)
+    usable_alt = max(1.0, alt_width - left_margin - right_margin)
+    if content_width <= usable_current * fit_ratio:
+        return result
+    # 横向更宽时优先转横向
+    if alt_width > current_width and (content_width > usable_current * fit_ratio):
+        result["landscape"] = True
+        usable = usable_alt
+    else:
+        usable = usable_current
+    if content_width > usable * fit_ratio:
+        result["fit_width"] = True
+        result["est_scale"] = max(0.01, min(1.0, usable / content_width))
+    else:
+        result["est_scale"] = 1.0
+    return result
+
+
+def apply_auto_width(sheet, end_col=None):
+    """对已用列设置 OptimalWidth（按内容自动列宽）。返回处理的列数。"""
+    if end_col is None:
+        _row, end_col = _used_bounds(sheet)
+    try:
+        cols = sheet.Columns
+    except Exception:
+        return 0
+    fixed = 0
+    for idx in range(int(end_col) + 1):
+        try:
+            cols.getByIndex(idx).OptimalWidth = True
+            fixed += 1
+        except Exception:
+            continue
+    return fixed
+
+
+def apply_repeat_header(sheet, start_row, end_row, end_col=None):
+    """为未设置打印标题行的表设置顶端重复行；返回是否实际修改。"""
+    if _CellRangeAddress is None:
+        return False
+    try:
+        if bool(sheet.PrintTitleRows):
+            return False
+    except Exception:
+        pass
+    if end_col is None:
+        _row, end_col = _used_bounds(sheet)
+    try:
+        sheet_index = int(sheet.getCellRangeByName("A1").getRangeAddress().Sheet)
+        addr = _CellRangeAddress()
+        addr.Sheet = sheet_index
+        addr.StartColumn = 0
+        addr.EndColumn = int(end_col)
+        addr.StartRow = int(start_row)
+        addr.EndRow = int(end_row)
+        sheet.TitleRows = addr
+        return True
+    except Exception:
+        return False
+
+
+def _sheet_content_width(sheet, end_col):
+    """累加已用列宽度（1/100 mm），跳过隐藏列。"""
+    total = 0
+    try:
+        cols = sheet.Columns
+    except Exception:
+        return 0
+    for idx in range(int(end_col) + 1):
+        try:
+            col = cols.getByIndex(idx)
+            if bool(getattr(col, "IsVisible", True)):
+                total += int(col.Width)
+        except Exception:
+            continue
+    return total
+
+
+def _current_page_style(doc, sheet, style_snapshot):
+    try:
+        style_name = sheet.PageStyle
+        return doc.StyleFamilies.getByName("PageStyles").getByName(style_name)
+    except Exception:
+        if style_snapshot:
+            return style_snapshot[0][0]
+        return None
+
+
+def plan_sheet_auto_layout(doc, sheet, args, style_snapshot, min_scale=0.5):
+    """计算单表自动排版建议，返回 (info, patch_args_dict)。"""
+    style = _current_page_style(doc, sheet, style_snapshot)
+    if style is None:
+        return None, {}
+    _end_row, end_col = _used_bounds(sheet)
+    content_width = _sheet_content_width(sheet, end_col)
+    if content_width <= 0:
+        return None, {}
+    try:
+        paper_w = float(style.Width)
+        paper_h = float(style.Height)
+        left = float(style.LeftMargin)
+        right = float(style.RightMargin)
+        is_landscape = bool(style.IsLandscape)
+    except Exception:
+        return None, {}
+    decision = decide_auto_layout(paper_w, paper_h, left, right, is_landscape, content_width)
+    patch = {}
+    if decision["landscape"] and getattr(args, "landscape", "auto") == "auto":
+        patch["landscape"] = "force"
+    if decision["fit_width"] and getattr(args, "fit", "auto") not in ("width", "both", "scale"):
+        patch["fit"] = "width"
+    info = {
+        "used_columns": end_col + 1,
+        "content_width_mm": round(content_width / 100.0, 1),
+        "landscape": decision["landscape"],
+        "fit_width": decision["fit_width"],
+        "est_scale": round(decision["est_scale"], 3),
+        "min_scale": min_scale,
+    }
+    if decision["est_scale"] < min_scale:
+        try:
+            print("  [auto-layout] 工作表「%s」宽表预计缩放 %.0f%%（低于建议下限 %.0f%%），"
+                  "可考虑 --paper a3 或调整列宽。"
+                  % (sheet.Name, decision["est_scale"] * 100, min_scale * 100))
+        except Exception:
+            pass
+    return info, patch
 
 
 def apply_sheet_overrides(base_args, patch):
@@ -414,12 +662,20 @@ def main():
                         choices=["auto", "none", "width", "both", "scale"])
     parser.add_argument("--scale", type=int, default=100)
     parser.add_argument("--paper", default="auto",
-                        choices=["auto", "a4", "a3", "letter"])
+                        choices=["auto", "a4", "a3", "a5", "b5", "letter", "legal"])
     parser.add_argument("--landscape", default="auto",
                         choices=["auto", "force", "portrait"])
     parser.add_argument("--margin", type=float, default=None, help="页边距，单位 cm")
     parser.add_argument("--center", action="store_true")
     parser.add_argument("--no-header-footer", action="store_true")
+    parser.add_argument("--repeat-header", nargs="?", const="1:1", default=None,
+                        help="跨页重复表头行（如 1:1、1:2；仅对未设置打印标题的表生效）")
+    parser.add_argument("--auto-layout", action="store_true",
+                        help="按已用列宽自动选择横向/一页宽")
+    parser.add_argument("--auto-width", action="store_true",
+                        help="按内容自动调整列宽（OptimalWidth）")
+    parser.add_argument("--min-scale", type=float, default=0.5,
+                        help="自动排版预计缩放低于该比例时给出警告（0~1）")
     parser.add_argument("--recalc", action="store_true",
                         help="强制重算全部公式（默认不重算，保留 Excel 缓存结果）")
     parser.add_argument("--cache-file", default="",
@@ -440,6 +696,23 @@ def main():
     with open(args.json_out, "w", encoding="utf-8") as fh:
         json.dump({"results": [], "missing": [], "error": "导出未完成"}, fh,
                   ensure_ascii=False)
+
+    repeat_rows = None
+    repeat_spec = None
+    if args.repeat_header is not None:
+        try:
+            repeat_rows = parse_repeat_rows(args.repeat_header)
+        except ValueError as exc:
+            with open(args.json_out, "w", encoding="utf-8") as fh:
+                json.dump({
+                    "results": [], "missing": [], "invalid": [],
+                    "error": str(exc),
+                    "hint": "请使用 --repeat-header 1:1 或 1:2 这样的行号/范围。",
+                }, fh, ensure_ascii=False)
+            sys.stderr.write("  [error] %s\n" % exc)
+            sys.exit(2)
+        repeat_spec = "1:1" if args.repeat_header is True else str(args.repeat_header)
+    min_scale = max(0.05, min(1.0, float(args.min_scale or 0.5)))
 
     ctx = connect(args.port)
     desktop = ctx.ServiceManager.createInstanceWithContext(
@@ -498,6 +771,12 @@ def main():
                 "replaced": [], "missing": [], "theme_ea": None,
                 "rewritten_entries": [],
             }
+    if font_override_font is None:
+        font_override_font = (
+            (font_info or {}).get("theme_ea")
+            or _wps_fonts.default_cjk_name()
+            or "SimSun"
+        )
 
     results = []
     missing = []
@@ -535,10 +814,24 @@ def main():
         if not plan:
             # 用 JSON 回传错误而不是抛异常：异常会让上层打出一整段 Python traceback，
             # 对拖放使用的用户毫无意义
+            if missing or invalid:
+                hint = ("请检查 --sheets / --exclude-sheets 里的工作表名/序号是否与工作簿一致"
+                        "（含空格、全半角括号）。")
+            else:
+                reasons = []
+                if args.skip_hidden:
+                    reasons.append("隐藏表")
+                if args.skip_empty:
+                    reasons.append("空表")
+                if reasons:
+                    hint = "工作簿中没有可导出的工作表：全部被跳过（%s）。" % "、".join(reasons)
+                else:
+                    hint = "工作簿中没有可导出的工作表。"
             with open(args.json_out, "w", encoding="utf-8") as fh:
                 json.dump({"results": [], "missing": missing, "invalid": invalid,
                            "fonts": font_info,
-                           "error": "没有匹配到可导出的工作表"},
+                           "error": "没有匹配到可导出的工作表",
+                           "hint": hint},
                           fh, ensure_ascii=False)
             sys.stderr.write("  [error] 没有匹配到可导出的工作表\n")
             sys.exit(2)
@@ -565,11 +858,24 @@ def main():
                 sheet = sheets.getByName(name)
 
                 patch = sheet_overrides.get(name) if isinstance(sheet_overrides, dict) else None
-                if isinstance(patch, dict) and any(k in SHEET_OVERRIDE_KEYS for k in patch):
-                    target_args = apply_sheet_overrides(args, patch)
+                has_patch = isinstance(patch, dict) and any(k in SHEET_OVERRIDE_KEYS for k in patch)
+                sheet_args = apply_sheet_overrides(args, patch) if has_patch else args
+                auto_layout_info = None
+                if has_patch:
                     restore_all_styles(style_snapshot)
-                    _apply_overrides_all(style_snapshot, target_args)
+                    _apply_overrides_all(style_snapshot, sheet_args)
                     custom_applied = True
+                if getattr(args, "auto_layout", False):
+                    auto_layout_info, auto_patch = plan_sheet_auto_layout(
+                        doc, sheet, sheet_args, style_snapshot, min_scale
+                    )
+                    if auto_layout_info is not None:
+                        auto_layout_info["applied"] = dict(auto_patch)
+                    if auto_patch:
+                        sheet_args = apply_sheet_overrides(sheet_args, auto_patch)
+                        restore_all_styles(style_snapshot)
+                        _apply_overrides_all(style_snapshot, sheet_args)
+                        custom_applied = True
 
                 # 隐藏除目标表以外的全部工作表：Calc 导出 PDF 时跳过隐藏表，
                 # 其他表仍在文档中，跨表公式引用不会失效。
@@ -595,6 +901,16 @@ def main():
                     doc.getCurrentController().setActiveSheet(sheet)
                 except Exception:
                     pass
+
+                _row_end, col_end = _used_bounds(sheet)
+                repeat_applied = False
+                if repeat_rows is not None:
+                    repeat_applied = apply_repeat_header(
+                        sheet, repeat_rows[0], repeat_rows[1], col_end
+                    )
+                auto_width_cols = 0
+                if getattr(args, "auto_width", False):
+                    auto_width_cols = apply_auto_width(sheet, col_end)
 
                 # 回填：LibreOffice 对 EVALUATE 这类 XLM 宏函数、
                 # 以及不认识的函数会直接判错误并丢掉 Excel 缓存值，
@@ -628,8 +944,15 @@ def main():
                 )
 
                 size = os.path.getsize(target) if os.path.exists(target) else 0
-                results.append({"sheet": name, "pdf": target, "bytes": size,
-                                "patched": patched, "font_fixed": fixed_fonts})
+                entry = {"sheet": name, "pdf": target, "bytes": size,
+                         "patched": patched, "font_fixed": fixed_fonts}
+                if repeat_applied:
+                    entry["repeat_header"] = repeat_spec
+                if auto_width_cols:
+                    entry["auto_width"] = auto_width_cols
+                if auto_layout_info is not None:
+                    entry["auto_layout"] = auto_layout_info
+                results.append(entry)
                 try:
                     print("  [%d/%d] %s -> %s" % (idx, len(plan), name,
                                                   os.path.basename(target)))

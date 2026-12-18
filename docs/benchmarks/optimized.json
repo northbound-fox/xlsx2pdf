@@ -1,0 +1,65 @@
+{
+  "tool": "xlsx2pdf-benchmark",
+  "time": "2026-12-18 20:40:40",
+  "platform": "win32",
+  "python": "3.13.14",
+  "psutil": true,
+  "pythonpath_src": true,
+  "analysis": [
+    {
+      "file": "C:\\Users\\tom\\Desktop\\WorkBuddy\\xlsx2pdf\\sample\\示例报表.xlsx",
+      "file_mb": 0.01,
+      "seconds": 0.292,
+      "peak_rss_mb": 46.7,
+      "peak_python_mb": null,
+      "rss_before_mb": 33.1,
+      "rss_after_mb": 52.3,
+      "cache_cells": 0,
+      "font_cells": 134,
+      "error": null,
+      "label": "sample"
+    },
+    {
+      "file": "C:\\Users\\tom\\AppData\\Local\\Temp\\xlsx2pdf_bench_cache\\large_3x20000x20.xlsx",
+      "file_mb": 4.83,
+      "seconds": 8.807,
+      "peak_rss_mb": 69.5,
+      "peak_python_mb": null,
+      "rss_before_mb": 52.3,
+      "rss_after_mb": 69.7,
+      "cache_cells": 0,
+      "font_cells": 120000,
+      "error": null,
+      "label": "large"
+    }
+  ],
+  "convert": [
+    {
+      "name": "serial",
+      "seconds": 8.38,
+      "returncode": 0,
+      "pdfs": 12,
+      "peak_rss_mb": 463.4,
+      "ok": true,
+      "tail": "      2 处\n\n字体纠偏：134 个单元格的字体槽位已修正（符号字体误用 / 西文字体承载中文）：\n    - 封面                       1 个\n    - 明细数据                     120 个\n    - 趋势图表                     12 个\n    - 内部草稿                     1 个\n\n分表 PDF 目录：C:\\Users\\tom\\AppData\\Local\\Temp\\xlsx2pdf_bench_tqzcomxk\\out\\serial\\示例报表_03\n导出报告：C:\\Users\\tom\\AppData\\Local\\Temp\\xlsx2pdf_bench_tqzcomxk\\out\\serial\\示例报表_03_report.json\n\n全部完成：3 个文件，用时 8.0 秒，全部成功\n"
+    },
+    {
+      "name": "reuse-soffice",
+      "seconds": 5.1,
+      "returncode": 0,
+      "pdfs": 12,
+      "peak_rss_mb": 465.7,
+      "ok": true,
+      "tail": "偏：134 个单元格的字体槽位已修正（符号字体误用 / 西文字体承载中文）：\n    - 封面                       1 个\n    - 明细数据                     120 个\n    - 趋势图表                     12 个\n    - 内部草稿                     1 个\n\n分表 PDF 目录：C:\\Users\\tom\\AppData\\Local\\Temp\\xlsx2pdf_bench_tqzcomxk\\out\\reuse-soffice\\示例报表_03\n导出报告：C:\\Users\\tom\\AppData\\Local\\Temp\\xlsx2pdf_bench_tqzcomxk\\out\\reuse-soffice\\示例报表_03_report.json\n\n全部完成：3 个文件，用时 3.3 秒，全部成功\n"
+    },
+    {
+      "name": "parallel",
+      "seconds": 4.28,
+      "returncode": 0,
+      "pdfs": 12,
+      "peak_rss_mb": 1412.5,
+      "ok": true,
+      "tail": "  2 处\n\n字体纠偏：134 个单元格的字体槽位已修正（符号字体误用 / 西文字体承载中文）：\n    - 封面                       1 个\n    - 明细数据                     120 个\n    - 趋势图表                     12 个\n    - 内部草稿                     1 个\n\n分表 PDF 目录：C:\\Users\\tom\\AppData\\Local\\Temp\\xlsx2pdf_bench_tqzcomxk\\out\\parallel\\示例报表_03\n导出报告：C:\\Users\\tom\\AppData\\Local\\Temp\\xlsx2pdf_bench_tqzcomxk\\out\\parallel\\示例报表_03_report.json\n\n全部完成：3 个文件，用时 3.9 秒，全部成功\n"
+    }
+  ]
+}

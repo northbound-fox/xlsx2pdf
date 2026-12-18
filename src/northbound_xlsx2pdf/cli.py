@@ -43,7 +43,8 @@ xlsx2pdf.py —— 把 Excel 工作簿按工作表拆分导出为 PDF，再合�
 
 import argparse
 import datetime as _datetime
-import io
+import functools
+import itertools
 import json
 import os
 import re
@@ -54,6 +55,7 @@ import sys
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as _ET
 import zipfile
 from pathlib import Path
 
@@ -70,10 +72,73 @@ def _configure_stdio_safely():
 
 _configure_stdio_safely()
 
+_QUIET = False
+_VERBOSE = False
+
+
+class _QuietStream:
+    """--quiet 时替换 sys.stdout：吞掉进度与提示，错误仍写 stderr。"""
+
+    def write(self, data):
+        try:
+            return len(data) if data is not None else 0
+        except Exception:
+            return 0
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return False
+
+    def reconfigure(self, **kwargs):
+        pass
+
+    def fileno(self):
+        raise OSError("quiet stream has no fileno")
+
+
+def _set_quiet(enabled):
+    global _QUIET
+    prev = (_QUIET, sys.stdout)
+    if enabled:
+        _QUIET = True
+        sys.stdout = _QuietStream()
+    return prev
+
+
+def _restore_quiet(token):
+    global _QUIET
+    if token is None:
+        return
+    _QUIET, sys.stdout = token
+
+
+def _configure_verbosity(args):
+    global _VERBOSE
+    _VERBOSE = bool(getattr(args, "verbose", False)) and not bool(getattr(args, "quiet", False))
+
+
+def _echo_error(message):
+    stream = sys.stderr if _QUIET else sys.stdout
+    try:
+        print(message, file=stream)
+    except Exception:
+        pass
+
+
+def _vprint(message):
+    if _VERBOSE and not _QUIET:
+        try:
+            print(message)
+        except Exception:
+            pass
+
 try:
-    from . import __version__, wps_fonts as _wps_fonts
+    from . import __version__, wps_fonts as _wps_fonts, lo_export as _lo_export
 except ImportError:  # 兼容直接按脚本路径运行
     import wps_fonts as _wps_fonts
+    import lo_export as _lo_export
     __version__ = "1.3.0"
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -97,11 +162,16 @@ SOFFICE_CANDIDATES = [
 # --------------------------------------------------------------------------- #
 # 环境探测
 # --------------------------------------------------------------------------- #
-def find_soffice():
+@functools.lru_cache(maxsize=1)
+def _detect_soffice():
     for path in SOFFICE_CANDIDATES:
         if os.path.isfile(path):
             return path
-    found = shutil.which("soffice") or shutil.which("libreoffice")
+    return shutil.which("soffice") or shutil.which("libreoffice")
+
+
+def find_soffice():
+    found = _detect_soffice()
     if found:
         return found
     raise SystemExit(
@@ -110,7 +180,8 @@ def find_soffice():
     )
 
 
-def find_lo_python(soffice_path):
+@functools.lru_cache(maxsize=8)
+def _find_lo_python_cached(soffice_path):
     """优先用 LibreOffice 自带的 python；Debian/Ubuntu 等改用系统 python3 + python3-uno。"""
     program_dir = Path(soffice_path).parent
     for name in ("python.exe", "python"):
@@ -140,6 +211,10 @@ def find_lo_python(soffice_path):
         "Windows/macOS 官方 LibreOffice 自带 python；Debian/Ubuntu 请安装 python3-uno。"
         % program_dir
     )
+
+
+def find_lo_python(soffice_path):
+    return _find_lo_python_cached(soffice_path)
 
 
 def free_port():
@@ -272,29 +347,37 @@ def trim_pdf_pages(pdf_path, spec):
     from pypdf import PdfReader, PdfWriter
 
     reader = PdfReader(str(pdf_path))
-    total = len(reader.pages)
-    indices = parse_page_range(spec, total)
-    if indices == list(range(total)):
-        return total
-    writer = PdfWriter()
-    for i in indices:
-        writer.add_page(reader.pages[i])
     try:
-        if reader.metadata:
-            writer.add_metadata({
-                str(k): str(v) for k, v in reader.metadata.items() if v is not None
-            })
-    except Exception:
-        pass
-    tmp = str(pdf_path) + ".pages.tmp.pdf"
-    with open(tmp, "wb") as fh:
-        writer.write(fh)
-    try:
-        writer.close()
-    except Exception:
-        pass
-    os.replace(tmp, str(pdf_path))
-    return len(indices)
+        total = len(reader.pages)
+        indices = parse_page_range(spec, total)
+        if indices == list(range(total)):
+            return total
+        writer = PdfWriter()
+        try:
+            for i in indices:
+                writer.add_page(reader.pages[i])
+            try:
+                if reader.metadata:
+                    writer.add_metadata({
+                        str(k): str(v) for k, v in reader.metadata.items() if v is not None
+                    })
+            except Exception:
+                pass
+            tmp = str(pdf_path) + ".pages.tmp.pdf"
+            with open(tmp, "wb") as fh:
+                writer.write(fh)
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+        os.replace(tmp, str(pdf_path))
+        return len(indices)
+    finally:
+        try:
+            reader.close()
+        except Exception:
+            pass
 
 
 def apply_page_ranges(args, items):
@@ -363,11 +446,109 @@ def _excel_serial(value):
     raise TypeError("不支持的时间类型：%r" % (type(value),))
 
 
-def analyze_source(src):
+def _cache_entry(row, col, cached):
+    """把 openpyxl 读出的缓存值转换为导出器使用的 [row0, col0, value, kind]。"""
+    if isinstance(cached, bool):
+        return [row - 1, col - 1, bool(cached), "b"]
+    if isinstance(cached, (int, float)):
+        return [row - 1, col - 1, float(cached), "n"]
+    if isinstance(cached, (
+        _datetime.datetime, _datetime.date, _datetime.time, _datetime.timedelta,
+    )):
+        return [row - 1, col - 1, float(_excel_serial(cached)), "n"]
+    if isinstance(cached, str):
+        if cached.strip() in ERROR_LITERALS:
+            return None
+        return [row - 1, col - 1, cached, "s"]
+    return None
+
+
+def _style_font_names(wb):
+    """预构建 style_id -> 字体名 映射，避免只读模式下逐单元格构造 StyleProxy。"""
+    try:
+        fonts = wb._fonts
+        styles = wb._cell_styles
+        names = []
+        for st in styles:
+            font_id = getattr(st, "fontId", None)
+            if font_id is None or font_id >= len(fonts):
+                names.append(None)
+            else:
+                names.append(fonts[font_id].name)
+        return names
+    except Exception:
+        return None
+
+
+def _cell_font_name(cell, font_by_style):
+    if font_by_style is not None:
+        style_id = getattr(cell, "_style_id", None)
+        if style_id is not None and 0 <= style_id < len(font_by_style):
+            return font_by_style[style_id]
+    try:
+        font = cell.font
+    except Exception:
+        return None
+    return font.name if font is not None else None
+
+
+def _iter_readonly_rows(ws):
+    try:
+        ws.reset_dimensions()
+    except Exception:
+        pass
+    return ws.iter_rows(values_only=False)
+
+
+def _read_print_title_flags(src):
+    """从 workbook.xml 解析设置了打印标题行（Print_Titles）的工作表名集合。
+
+    openpyxl 只读模式不提供 worksheet.print_title_rows，因此直接读工作簿定义的
+    definedName（_xlnm.Print_Titles / Print_Titles）。
+    """
+    try:
+        with zipfile.ZipFile(str(src)) as zf:
+            data = zf.read("xl/workbook.xml")
+        root = _ET.fromstring(data)
+    except Exception:
+        return set()
+    sheet_order = []
+    defined = []
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "sheet":
+            name = el.get("name")
+            if name is not None:
+                sheet_order.append(name)
+        elif tag == "definedName":
+            defined.append(el)
+    flags = set()
+    for el in defined:
+        name = el.get("name") or ""
+        if not name.endswith("Print_Titles"):
+            continue
+        if not (el.text or "").strip():
+            continue
+        local = el.get("localSheetId")
+        if local is None:
+            continue
+        try:
+            idx = int(local)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= idx < len(sheet_order):
+            flags.add(sheet_order[idx])
+    return flags
+
+
+def analyze_source(src, need_cache=True, need_fonts=True, need_titles=True,
+                   sheets_spec="", exclude_spec="", skip_hidden=False,
+                   diagnostics=None):
     """一次打开源文件，同时拿到"打印标题行设置"和"公式缓存值"。
 
-    原来这两个信息各开一次工作簿（共 3 次 load），这里合并成 2 次
-    （公式视图 + 数值视图各一次），大文件能省下一半的预读时间。
+    使用 openpyxl 只读模式并成对迭代（公式视图 + 数值视图同一行号对齐），
+    不再做随机坐标访问；峰值内存与耗时只随单行宽度增长。
+    可按需关闭缓存/字体扫描，并按工作表选择器只扫描会被导出的表。
 
     返回 (titles, cache, font_overrides)：
       titles = {工作表名: 是否设置了打印标题行}
@@ -375,108 +556,232 @@ def analyze_source(src):
       font_overrides = {"symbol": {...}, "asian": {...}}：
         symbol = 符号字体被误用于中文/符号的单元格（全槽位纠偏）
         asian  = 西文字体承载中文的单元格（只改亚洲字体槽位）
-    无法读取时返回 ({}, {}, {"symbol": {}, "asian": {}})。
+    无法读取时返回 ({}, {}, {"symbol": {}, "asian": {}})，
+    并在 diagnostics（若提供）中写入 error / warning 说明原因。
     """
+    diag = diagnostics if isinstance(diagnostics, dict) else {}
+    diag.setdefault("error", None)
+    diag.setdefault("warning", None)
+    empty = ({}, {}, {"symbol": {}, "asian": {}})
     if src.suffix.lower() not in (".xlsx", ".xlsm"):
-        return {}, {}, {"symbol": {}, "asian": {}}
+        return empty
+    if not (need_cache or need_fonts or need_titles):
+        return empty
     try:
         from openpyxl import load_workbook
     except ImportError:
-        return {}, {}, {"symbol": {}, "asian": {}}
+        diag["warning"] = "未安装 openpyxl，已跳过公式缓存回填与字体纠偏"
+        return empty
 
+    wb_formula = None
+    wb_value = None
     try:
-        wb_formula = load_workbook(src, data_only=False)
-        wb_value = load_workbook(src, data_only=True)
-    except Exception:
-        return {}, {}, {"symbol": {}, "asian": {}}
+        load_kwargs = {"read_only": True}
+        wb_formula = load_workbook(src, data_only=False, **load_kwargs)
+        if need_cache:
+            wb_value = load_workbook(src, data_only=True, **load_kwargs)
 
-    titles = {}
-    cache = {}
-    symbol_overrides = {}
-    asian_overrides = {}
-    try:
+        titles = {}
+        cache = {}
+        symbol_overrides = {}
+        asian_overrides = {}
+
+        all_names = list(wb_formula.sheetnames)
+        selected, _missing, excluded, _invalid = _wps_fonts.resolve_sheet_selectors(
+            all_names, sheets_spec or "", exclude_spec or ""
+        )
+        font_by_style = _style_font_names(wb_formula) if need_fonts else None
+        value_names = set(wb_value.sheetnames) if wb_value is not None else set()
+        title_flags = _read_print_title_flags(src) if need_titles else set()
+
         for ws in wb_formula.worksheets:
-            try:
-                titles[ws.title] = bool(ws.print_title_rows)
-            except Exception:
-                titles[ws.title] = False
-
-            if ws.title not in wb_value.sheetnames:
+            name = ws.title
+            if selected is not None and name not in selected:
                 continue
-            ws_val = wb_value[ws.title]
+            if name in excluded:
+                continue
+            if skip_hidden and str(getattr(ws, "sheet_state", "visible")) != "visible":
+                continue
+            if need_titles:
+                titles[name] = name in title_flags
+            if not need_cache and not need_fonts:
+                continue
+
+            ws_val = None
+            if need_cache and name in value_names:
+                ws_val = wb_value[name]
+            formula_rows = _iter_readonly_rows(ws)
+            if ws_val is not None:
+                try:
+                    ws_val.reset_dimensions()
+                except Exception:
+                    pass
+                value_rows = ws_val.iter_rows(values_only=True)
+                paired = itertools.zip_longest(formula_rows, value_rows, fillvalue=())
+            else:
+                paired = ((row, ()) for row in formula_rows)
+
             items = []
-            for row in ws.iter_rows():
-                for cell in row:
-                    if _formula_text(cell.value) is None:
-                        continue
-                    cached = ws_val[cell.coordinate].value
-                    if cached is None:
-                        continue
-                    if isinstance(cached, bool):
-                        items.append([cell.row - 1, cell.column - 1, bool(cached), "b"])
-                    elif isinstance(cached, (int, float)):
-                        items.append([cell.row - 1, cell.column - 1, float(cached), "n"])
-                    elif isinstance(cached, (
-                        _datetime.datetime, _datetime.date, _datetime.time, _datetime.timedelta,
-                    )):
-                        items.append([cell.row - 1, cell.column - 1,
-                                      float(_excel_serial(cached)), "n"])
-                    elif isinstance(cached, str):
-                        if cached.strip() in ERROR_LITERALS:
-                            continue
-                        items.append([cell.row - 1, cell.column - 1, cached, "s"])
-            if items:
-                cache[ws.title] = items
-        # 符号字体误用 + 西文字体承载中文的单元格
-        for ws in wb_formula.worksheets:
             sym_hits = []
             asian_hits = []
-            for row in ws.iter_rows():
-                for cell in row:
+            for r_idx, (row_f, row_v) in enumerate(paired, 1):
+                if not row_f:
+                    continue
+                for c_idx, cell in enumerate(row_f, 1):
                     val = cell.value
+                    if val is None:
+                        continue
                     if isinstance(val, str) and not val.startswith("="):
-                        fname = cell.font.name if cell.font is not None else None
-                        if _wps_fonts.needs_cjk_override(val, fname):
-                            sym_hits.append([cell.row - 1, cell.column - 1])
-                        elif _wps_fonts.needs_asian_override(val, fname):
-                            asian_hits.append([cell.row - 1, cell.column - 1])
+                        if need_fonts:
+                            fname = _cell_font_name(cell, font_by_style)
+                            if _wps_fonts.needs_cjk_override(val, fname):
+                                sym_hits.append([r_idx - 1, c_idx - 1])
+                            elif _wps_fonts.needs_asian_override(val, fname):
+                                asian_hits.append([r_idx - 1, c_idx - 1])
+                        continue
+                    if not need_cache or ws_val is None:
+                        continue
+                    if _formula_text(val) is None:
+                        continue
+                    if c_idx - 1 < len(row_v):
+                        cached = row_v[c_idx - 1]
+                    else:
+                        cached = None
+                    if cached is None:
+                        continue
+                    entry = _cache_entry(r_idx, c_idx, cached)
+                    if entry is not None:
+                        items.append(entry)
+            if items:
+                cache[name] = items
             if sym_hits:
-                symbol_overrides[ws.title] = sym_hits
+                symbol_overrides[name] = sym_hits
             if asian_hits:
-                asian_overrides[ws.title] = asian_hits
+                asian_overrides[name] = asian_hits
+        return titles, cache, {"symbol": symbol_overrides, "asian": asian_overrides}
+    except Exception as exc:  # noqa: BLE001 - 预读失败不应中断转换
+        diag["error"] = "%s: %s" % (type(exc).__name__, exc)
+        return empty
     finally:
         for wb in (wb_formula, wb_value):
-            try:
-                wb.close()
-            except Exception:
-                pass
-    return titles, cache, {"symbol": symbol_overrides, "asian": asian_overrides}
+            if wb is not None:
+                try:
+                    wb.close()
+                except Exception:
+                    pass
 
 
 # --------------------------------------------------------------------------- #
 # 导出后检查：Excel 错误值（#NAME? 等）
 # --------------------------------------------------------------------------- #
-ERROR_RE = re.compile(r"#(NAME\?|REF!|VALUE!|DIV/0!|N/A|NUM!|NULL!|SPILL!)")
+ERROR_RE = re.compile(r"#(NAME\?|REF!|VALUE!|DIV/0!|N/A|NUM!|NULL!|SPILL!|CALC!)")
+
+
+def _page_resources(page):
+    """取页面使用的资源字典；支持 /Resources 从页面树父节点继承的情况。"""
+    node = page
+    for _ in range(64):
+        try:
+            resources = node.get("/Resources")
+            if resources is not None:
+                return resources.get_object()
+            parent = node.get("/Parent")
+            if parent is None:
+                return None
+            node = parent.get_object()
+        except Exception:
+            return None
+    return None
+
+
+def _page_font_issues(page):
+    """单页字体审计：返回 {"type3": [...], "not_embedded": [...], "no_tounicode": [...]} 或 {}。"""
+    resources = _page_resources(page)
+    if resources is None:
+        return {}
+    try:
+        fonts = resources.get("/Font")
+        if fonts is None:
+            return {}
+        fonts = fonts.get_object()
+        items = list(fonts.items())
+    except Exception:
+        return {}
+    type3, not_emb, no_uni = set(), set(), set()
+    for key, ref in items:
+        try:
+            fo = ref.get_object()
+            subtype = str(fo.get("/Subtype", ""))
+            base = fo.get("/BaseFont")
+            label = str(base) if base else str(key)
+            if "Type3" in subtype:
+                type3.add(label)
+                continue
+            if not _font_is_embedded(fo):
+                not_emb.add(label)
+            if "/ToUnicode" not in fo:
+                no_uni.add(label)
+        except Exception:
+            continue
+    issues = {}
+    if type3:
+        issues["type3"] = sorted(type3)
+    if not_emb:
+        issues["not_embedded"] = sorted(not_emb)
+    if no_uni:
+        issues["no_tounicode"] = sorted(no_uni)
+    return issues
+
+
+def inspect_pdf(pdf_path, check_errors=True, check_fonts=True):
+    """一次打开 PDF，同时取得页数、Excel 错误值与字体审计结果。
+
+    返回 {"pages": int, "errors": {页: [...]}, "fonts": {页: {...}}}。
+    原 scan_pdf_errors / audit_pdf_fonts 各打开一次并逐页解析，现在合并为单次打开，
+    且在不需要审计时可用 check_errors/check_fonts 只取页数。
+    """
+    info = {"pages": 0, "errors": {}, "fonts": {}}
+    try:
+        from pypdf import PdfReader
+    except Exception:
+        return info
+    reader = None
+    try:
+        reader = PdfReader(str(pdf_path))
+        pages = reader.pages
+        info["pages"] = len(pages)
+        for idx, page in enumerate(pages, start=1):
+            if check_errors:
+                try:
+                    text = page.extract_text() or ""
+                except Exception:
+                    text = ""
+                errs = sorted(set(ERROR_RE.findall(text)))
+                if errs:
+                    info["errors"][idx] = ["#" + e for e in errs]
+            if check_fonts:
+                issues = _page_font_issues(page)
+                if issues:
+                    info["fonts"][idx] = issues
+    except Exception:
+        pass
+    finally:
+        if reader is not None:
+            try:
+                reader.close()
+            except Exception:
+                pass
+    return info
 
 
 def scan_pdf_errors(pdf_path):
     """返回 {页码: [错误值...]}，用于发现公式未被正确计算的单元格。"""
-    try:
-        from pypdf import PdfReader
+    return inspect_pdf(pdf_path, check_errors=True, check_fonts=False)["errors"]
 
-        reader = PdfReader(str(pdf_path))
-    except Exception:
-        return {}
-    found = {}
-    for idx, page in enumerate(reader.pages, start=1):
-        try:
-            text = page.extract_text() or ""
-        except Exception:
-            continue
-        errs = sorted(set(ERROR_RE.findall(text)))
-        if errs:
-            found[idx] = ["#" + e for e in errs]
-    return found
+
+def audit_pdf_fonts(pdf_path):
+    """返回 {页码: {"type3": [...], "not_embedded": [...], "no_tounicode": [...]}}。"""
+    return inspect_pdf(pdf_path, check_errors=False, check_fonts=True)["fonts"]
 
 
 def print_error_report(report):
@@ -518,61 +823,6 @@ def _font_is_embedded(font_obj):
     if desc is None:
         return False
     return any(k in desc for k in ("/FontFile", "/FontFile2", "/FontFile3"))
-
-
-def audit_pdf_fonts(pdf_path):
-    """返回 {页码: {"type3": [...], "not_embedded": [...], "no_tounicode": [...]}}。"""
-    try:
-        from pypdf import PdfReader
-    except Exception:
-        return {}
-    try:
-        reader = PdfReader(str(pdf_path))
-    except Exception:
-        return {}
-    result = {}
-    for idx, page in enumerate(reader.pages, start=1):
-        try:
-            resources = page.get("/Resources")
-            if resources is None:
-                continue
-            resources = resources.get_object()
-            fonts = resources.get("/Font")
-            if fonts is None:
-                continue
-            fonts = fonts.get_object()
-        except Exception:
-            continue
-        type3, not_emb, no_uni = set(), set(), set()
-        try:
-            items = list(fonts.items())
-        except Exception:
-            continue
-        for key, ref in items:
-            try:
-                fo = ref.get_object()
-                subtype = str(fo.get("/Subtype", ""))
-                base = fo.get("/BaseFont")
-                label = str(base) if base else str(key)
-                if "Type3" in subtype:
-                    type3.add(label)
-                    continue
-                if not _font_is_embedded(fo):
-                    not_emb.add(label)
-                if "/ToUnicode" not in fo:
-                    no_uni.add(label)
-            except Exception:
-                continue
-        issues = {}
-        if type3:
-            issues["type3"] = sorted(type3)
-        if not_emb:
-            issues["not_embedded"] = sorted(not_emb)
-        if no_uni:
-            issues["no_tounicode"] = sorted(no_uni)
-        if issues:
-            result[idx] = issues
-    return result
 
 
 def print_font_report(report):
@@ -806,12 +1056,13 @@ CONFIG_OPTION_KEYS = {
     "no_header_footer", "skip_hidden", "skip_empty", "no_merge",
     "no_bookmarks", "no_cache_fallback", "recalc", "open", "clean",
     "keep_temp", "jobs", "timeout", "sheets", "exclude_sheets",
-    "font_map", "no_font_fix", "strict_fonts", "recursive",
+    "font_map", "no_font_fix", "strict_fonts", "no_audit", "recursive",
     "header", "footer", "page_number", "watermark",
     "watermark_opacity", "watermark_angle", "watermark_image",
     "watermark_image_opacity", "watermark_image_scale",
     "no_split", "log_file", "page_range", "upgrade_xls",
-    "reuse_soffice", "soffice_port",
+    "reuse_soffice", "soffice_port", "repeat_header", "auto_layout",
+    "min_scale", "auto_width", "quiet", "verbose",
 }
 SHEET_OVERRIDE_KEYS = (
     "fit", "scale", "paper", "landscape", "margin", "center",
@@ -904,25 +1155,21 @@ def expand_inputs(items, recursive=False):
     return expanded
 
 
-def describe_sheets(src):
-    """用 openpyxl 只读列出工作表信息（供 --list-sheets 使用）。"""
-    p = Path(src).expanduser()
+def _inspect_workbook_sheets(p):
+    """只读读取工作簿工作表信息；返回 (列表, 错误说明)。"""
+    p = Path(p).expanduser()
     if p.suffix.lower() not in (".xlsx", ".xlsm"):
-        print("%s：仅支持 .xlsx/.xlsm 的工作表列表" % p.name)
-        return False
+        return None, "%s：仅支持 .xlsx/.xlsm 的工作表列表" % p.name
     try:
         from openpyxl import load_workbook
     except ImportError:
-        print("需要 openpyxl 才能列出工作表：pip install openpyxl")
-        return False
+        return None, "需要 openpyxl 才能列出工作表：pip install openpyxl"
     try:
         wb = load_workbook(p, read_only=True, data_only=True)
     except Exception as exc:  # noqa: BLE001
-        print("无法读取 %s：%s" % (p, exc))
-        return False
+        return None, "无法读取 %s：%s" % (p, exc)
     try:
-        print("\n工作表列表：%s" % p)
-        print("  %-4s %-28s %-9s %-11s %s" % ("序号", "名称", "可见性", "尺寸(行×列)", "非空"))
+        info = []
         for idx, ws in enumerate(wb.worksheets, start=1):
             nonempty = False
             try:
@@ -936,16 +1183,42 @@ def describe_sheets(src):
                 rows, cols = ws.max_row or 0, ws.max_column or 0
             except Exception:
                 rows, cols = 0, 0
-            print("  %-4d %-28s %-9s %-11s %s" % (
-                idx, ws.title, ws.sheet_state, "%d×%d" % (rows, cols),
-                "是" if nonempty else "否（空表）",
-            ))
-        return True
+            info.append({
+                "index": idx, "name": ws.title, "state": ws.sheet_state,
+                "rows": rows, "cols": cols, "nonempty": nonempty,
+            })
+        return info, None
     finally:
         try:
             wb.close()
         except Exception:
             pass
+
+
+def list_sheets_info(src):
+    """供 Python API 使用的结构化工作表列表；失败抛出 ValueError（由调用方包装）。"""
+    info, reason = _inspect_workbook_sheets(src)
+    if info is None:
+        raise ValueError(reason or ("无法读取：%s" % src))
+    return info
+
+
+def describe_sheets(src):
+    """用 openpyxl 只读列出工作表信息（供 --list-sheets 使用）。"""
+    p = Path(src).expanduser()
+    info, reason = _inspect_workbook_sheets(p)
+    if info is None:
+        print(reason)
+        return False
+    print("\n工作表列表：%s" % p)
+    print("  %-4s %-28s %-9s %-11s %s" % ("序号", "名称", "可见性", "尺寸(行×列)", "非空"))
+    for item in info:
+        print("  %-4d %-28s %-9s %-11s %s" % (
+            item["index"], item["name"], item["state"],
+            "%d×%d" % (item["rows"], item["cols"]),
+            "是" if item["nonempty"] else "否（空表）",
+        ))
+    return True
 
 
 def report_path_for(args, src, multiple):
@@ -990,66 +1263,92 @@ def merge_pdfs(items, out_path, bookmarks=True, title=None):
     from pypdf import PdfReader, PdfWriter
 
     writer = PdfWriter()
+    readers = []
     total = 0
-    for item in items:
-        pdf = item.get("pdf")
-        if not pdf or not os.path.exists(pdf):
-            continue
-        reader = PdfReader(pdf)
-        if len(reader.pages) == 0:
-            print("  [skip] 工作表「%s」导出为空，已跳过" % item["sheet"])
-            continue
-        if bookmarks:
-            # import_outline=False：单表 PDF 自带同名书签，不导入才不会出现重复层级
-            writer.append(reader, outline_item=item["sheet"], import_outline=False)
-        else:
-            writer.append(reader, import_outline=False)
-        total += len(reader.pages)
-        item["pages"] = len(reader.pages)
-
-    if total == 0:
-        raise SystemExit("没有可合并的页面，合并中止。")
-
-    # 写入文档属性：阅读器标题栏/属性面板显示的是报表名，而不是空白的 Untitled
     try:
-        writer.add_metadata({
-            "/Title": title or out_path.stem,
-            "/Creator": "xlsx2pdf",
-            "/Producer": "xlsx2pdf (LibreOffice + pypdf)",
-        })
-    except Exception:
-        pass
+        for item in items:
+            pdf = item.get("pdf")
+            if not pdf or not os.path.exists(pdf):
+                continue
+            reader = PdfReader(pdf)
+            readers.append(reader)
+            if len(reader.pages) == 0:
+                print("  [skip] 工作表「%s」导出为空，已跳过" % item["sheet"])
+                continue
+            if bookmarks:
+                # import_outline=False：单表 PDF 自带同名书签，不导入才不会出现重复层级
+                writer.append(reader, outline_item=item["sheet"], import_outline=False)
+            else:
+                writer.append(reader, import_outline=False)
+            total += len(reader.pages)
+            item["pages"] = len(reader.pages)
 
-    # 先序列化到内存，再落盘：既避免重复序列化，也能在文件被占用时换名重试
-    buf = io.BytesIO()
-    writer.write(buf)
-    payload = buf.getvalue()
-    try:
-        writer.close()
-    except Exception:
-        pass
+        if total == 0:
+            raise SystemExit("没有可合并的页面，合并中止。")
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    target = out_path
-    for attempt in range(6):
+        # 写入文档属性：阅读器标题栏/属性面板显示的是报表名，而不是空白的 Untitled
         try:
-            with open(target, "wb") as fh:
-                fh.write(payload)
-            if target != out_path:
-                print("  [提示] %s 正被其他程序占用，已改存为 %s"
-                      % (out_path.name, target.name))
-            return total, target
-        except PermissionError:
-            if attempt == 5:
-                raise SystemExit(
-                    "目标文件被占用，无法写入：\n  %s\n"
-                    "请关闭正在打开该 PDF 的程序（PDF 阅读器 / 预览窗口）后重试，\n"
-                    "或用 -o 指定另一个输出文件名。" % out_path
-                )
-            target = out_path.with_name(
-                "%s_%d%s" % (out_path.stem, attempt + 2, out_path.suffix)
+            writer.add_metadata({
+                "/Title": title or out_path.stem,
+                "/Creator": "xlsx2pdf",
+                "/Producer": "xlsx2pdf (LibreOffice + pypdf)",
+            })
+        except Exception:
+            pass
+
+        # 直接流式写入目标文件，不再把整份合并 PDF 序列化进 BytesIO（峰值内存约减半）。
+        # 目标被占用时（PDF 阅读器正打开）继续换名重试，保持原有体验。
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        target = None
+        fh = None
+        for attempt in range(6):
+            candidate = out_path if attempt == 0 else out_path.with_name(
+                "%s_%d%s" % (out_path.stem, attempt + 1, out_path.suffix)
             )
-    return total, target
+            try:
+                fh = open(candidate, "wb")
+                target = candidate
+                break
+            except PermissionError:
+                continue
+        if fh is None:
+            raise SystemExit(
+                "目标文件被占用，无法写入：\n  %s\n"
+                "请关闭正在打开该 PDF 的程序（PDF 阅读器 / 预览窗口）后重试，\n"
+                "或用 -o 指定另一个输出文件名。" % out_path
+            )
+        try:
+            writer.write(fh)
+            fh.flush()
+        except Exception:
+            try:
+                fh.close()
+            except Exception:
+                pass
+            try:
+                os.remove(str(target))
+            except Exception:
+                pass
+            raise
+        finally:
+            try:
+                fh.close()
+            except Exception:
+                pass
+        if target != out_path:
+            print("  [提示] %s 正被其他程序占用，已改存为 %s"
+                  % (out_path.name, target.name))
+        return total, target
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+        for reader in readers:
+            try:
+                reader.close()
+            except Exception:
+                pass
 
 
 # --------------------------------------------------------------------------- #
@@ -1112,8 +1411,8 @@ def build_parser():
     p.add_argument(
         "--paper",
         default="auto",
-        choices=["auto", "a4", "a3", "letter"],
-        help="纸张：auto 沿用源文件设置（默认）/ a4 / a3 / letter",
+        choices=["auto", "a4", "a3", "a5", "b5", "letter", "legal"],
+        help="纸张：auto 沿用源文件设置（默认）/ a4 / a3 / a5 / b5 / letter / legal",
     )
     p.add_argument(
         "--landscape",
@@ -1126,6 +1425,25 @@ def build_parser():
     p.add_argument(
         "--no-header-footer", action="store_true", help="不输出源文件的页眉页脚（默认沿用）"
     )
+    p.add_argument(
+        "--repeat-header", nargs="?", const="1:1", default=None, metavar="ROWS",
+        help=(
+            "跨页时重复打印表头行，如 1:1、1:2 或 1（默认 1:1）；仅对未设置打印标题行的表生效，"
+            "不写此参数则完全沿用源文件设置"
+        ),
+    )
+    p.add_argument(
+        "--auto-layout", action="store_true",
+        help="按已用列宽自动选择横向/一页宽（默认关闭，完全沿用源文件页面设置）",
+    )
+    p.add_argument(
+        "--min-scale", type=float, default=0.5,
+        help="--auto-layout 预计缩放低于该比例（0~1）时给出可读性警告（默认 0.5）",
+    )
+    p.add_argument(
+        "--auto-width", action="store_true",
+        help="导出前按内容自动调整已用列宽（OptimalWidth，默认关闭，不改源文件）",
+    )
     p.add_argument("--no-merge", action="store_true", help="只拆分，不合并")
     p.add_argument("--no-bookmarks", action="store_true", help="合并不生成书签目录")
     p.add_argument("--font-map", action="append", default=None, metavar="原字体=目标字体",
@@ -1134,6 +1452,8 @@ def build_parser():
                    help="关闭导出副本的字体规范化（默认开启）")
     p.add_argument("--strict-fonts", action="store_true",
                    help="PDF 字体审计发现风险时返回非零退出码")
+    p.add_argument("--no-audit", action="store_true",
+                   help="跳过导出后的 PDF 错误值与字体审计扫描（默认执行）")
     p.add_argument("--report", default=None,
                    help="写入 JSON 导出报告（字体/公式回填/错误值/页数）")
     p.add_argument("--header", default=None,
@@ -1185,6 +1505,8 @@ def build_parser():
         help="把输出同时写入该日志文件（bat 使用）",
     )
     p.add_argument("--keep-temp", action="store_true", help="保留临时文件与中间产物")
+    p.add_argument("--quiet", action="store_true", help="只输出错误信息，抑制进度与提示")
+    p.add_argument("--verbose", action="store_true", help="输出各阶段耗时与详细进度")
     p.add_argument(
         "--open",
         action="store_true",
@@ -1195,7 +1517,8 @@ def build_parser():
         action="store_true",
         help="导出前清空输出目录里上次残留的分表 PDF（--outdir 指向共享目录时默认不清）",
     )
-    p.add_argument("--timeout", type=int, default=1800, help="整体超时秒数（默认 1800）")
+    p.add_argument("--timeout", type=int, default=1800,
+                   help="单文件总超时预算秒数（默认 1800），覆盖导出与后处理阶段；预读阶段不中断")
     p.add_argument(
         "--jobs",
         type=int,
@@ -1215,16 +1538,32 @@ def build_parser():
 
 def run_one(args):
     """处理单个工作簿。args.input 为单个路径字符串。"""
+    _configure_verbosity(args)
+    t_start = time.perf_counter()
+    timings = {}
+    raw_budget = getattr(args, "timeout", 1800)
+    budget = 1800.0 if raw_budget is None else float(raw_budget)
+    deadline = time.time() + max(0.0, budget)
+
+    def _ensure_budget(stage):
+        if time.time() > deadline:
+            raise SystemExit(
+                "处理超时（超过 %d 秒，发生在%s阶段）。\n"
+                "可加大 --timeout（例如 --timeout 3600）或拆分文件后重试。" % (budget, stage)
+            )
+
     src = Path(args.input).expanduser().resolve()
     if not src.is_file():
-        print("找不到输入文件：%s" % src)
-        print()
-        print("  如果这个文件确实存在，最常见的原因是路径里含有 & 字符")
-        print("  （例如项目目录名「动力照明工程(医疗专项)&给排水工程(医疗专项)」）。")
-        print("  cmd 会把 & 当成命令分隔符，导致路径在 & 处被截断。")
-        print()
-        print("  解决办法：双击「拖入Excel转PDF.bat」，把文件拖进黑色窗口后回车。")
-        print("  这条路径不经过 cmd 解析，含 & 的路径也能正常处理。")
+        _echo_error("\n".join([
+            "找不到输入文件：%s" % src,
+            "",
+            "  如果这个文件确实存在，最常见的原因是路径里含有 & 字符",
+            "  （例如项目目录名「动力照明工程(医疗专项)&给排水工程(医疗专项)」）。",
+            "  cmd 会把 & 当成命令分隔符，导致路径在 & 处被截断。",
+            "",
+            "  解决办法：双击「拖入Excel转PDF.bat」，把文件拖进黑色窗口后回车。",
+            "  这条路径不经过 cmd 解析，含 & 的路径也能正常处理。",
+        ]))
         return 1
 
     soffice = find_soffice()
@@ -1234,11 +1573,21 @@ def run_one(args):
 
     # 加密的 OOXML 工作簿是 OLE 复合文档而不是 zip，这里提前给出明确提示
     if src.suffix.lower() in (".xlsx", ".xlsm") and not zipfile.is_zipfile(src):
-        print("无法读取：%s" % src)
-        print("  该 .xlsx/.xlsm 不是标准 zip 压缩包，可能设置了打开密码（加密）或文件已损坏。")
-        print("  当前不支持自动解密：请先用 WPS/Excel 打开并另存为无密码的 .xlsx 后再试。")
-        print("  （如源文件其实是老格式 .xls 仅扩展名写错，可重命名为 .xls 并加 --upgrade-xls）")
+        _echo_error("\n".join([
+            "无法读取：%s" % src,
+            "  该 .xlsx/.xlsm 不是标准 zip 压缩包，可能设置了打开密码（加密）或文件已损坏。",
+            "  当前不支持自动解密：请先用 WPS/Excel 打开并另存为无密码的 .xlsx 后再试。",
+            "  （如源文件其实是老格式 .xls 仅扩展名写错，可重命名为 .xls 并加 --upgrade-xls）",
+        ]))
         return 1
+
+    raw_repeat = getattr(args, "repeat_header", None)
+    if raw_repeat:
+        try:
+            _lo_export.parse_repeat_rows(raw_repeat)
+        except ValueError as exc:
+            _echo_error(str(exc))
+            return 1
 
     export_src = src
     upgrade_dir = None
@@ -1253,8 +1602,27 @@ def run_one(args):
             print("提示：源文件是老格式 .xls：可尝试转换，但无法自动规范化字体/回填公式缓存；")
             print("  建议加 --upgrade-xls 自动先转临时 .xlsx，或先在 WPS/Excel 中另存为 .xlsx。")
 
-    # 一次读取：打印标题行设置 + Excel 已算好的公式缓存值 + 符号字体误用单元格
-    header_info, cache_map, font_overrides = analyze_source(export_src)
+    # 按需预读：关闭缓存回填时不再读取数值视图，关闭字体重写时不做字体判定；
+    # 只扫描会被导出的工作表，避免为未选中的大表付出扫描成本。
+    t_phase = time.perf_counter()
+    pre_diag = {}
+    header_info, cache_map, font_overrides = analyze_source(
+        export_src,
+        need_cache=not args.no_cache_fallback,
+        need_fonts=not getattr(args, "no_font_fix", False),
+        need_titles=not getattr(args, "no_merge", False),
+        sheets_spec=getattr(args, "sheets", "") or "",
+        exclude_spec=getattr(args, "exclude_sheets", "") or "",
+        skip_hidden=bool(getattr(args, "skip_hidden", False)),
+        diagnostics=pre_diag,
+    )
+    timings["analyze"] = round(time.perf_counter() - t_phase, 3)
+    _vprint("  [verbose] 预读分析 %.2fs" % timings["analyze"])
+    if pre_diag.get("error"):
+        print("  [warn] 源文件预读失败：%s" % pre_diag["error"])
+        print("  将跳过公式缓存回填与字体纠偏，直接由 LibreOffice 导出。")
+    elif pre_diag.get("warning"):
+        print("  [提示] %s" % pre_diag["warning"])
     if args.no_cache_fallback:
         cache_map = {}
 
@@ -1302,7 +1670,8 @@ def run_one(args):
         try:
             font_overrides_path = workdir / "_font_overrides.json"
             font_overrides_path.write_text(json.dumps({
-                "font": _wps_fonts.default_cjk_name() or "SimSun",
+                # 由导出器根据本次字体规范化结果选择默认中文字体，避免主进程二次枚举系统字体
+                "font": None,
                 "symbol": fo.get("symbol") or {},
                 "asian": fo.get("asian") or {},
             }, ensure_ascii=False), encoding="utf-8")
@@ -1393,24 +1762,42 @@ def run_one(args):
             export_cmd.append("--no-header-footer")
         if args.recalc:
             export_cmd.append("--recalc")
+        if getattr(args, "repeat_header", None):
+            export_cmd += [
+                "--repeat-header",
+                "1:1" if args.repeat_header is True else str(args.repeat_header),
+            ]
+        if getattr(args, "auto_layout", False):
+            export_cmd.append("--auto-layout")
+            export_cmd += ["--min-scale", str(getattr(args, "min_scale", 0.5))]
+        if getattr(args, "auto_width", False):
+            export_cmd.append("--auto-width")
 
+        _ensure_budget("导出准备")
         print("正在按工作表导出…")
+        t_phase = time.perf_counter()
+        remaining = max(1.0, deadline - time.time())
         try:
-            rc = subprocess.call(export_cmd, timeout=args.timeout)
+            export_stdout = subprocess.DEVNULL if _QUIET else None
+            rc = subprocess.call(export_cmd, timeout=remaining, stdout=export_stdout)
         except subprocess.TimeoutExpired:
             raise SystemExit(
-                "导出超时（超过 %d 秒）。工作表很多或表格极复杂时可加大 --timeout，\n"
-                "例如：--timeout 3600" % args.timeout
+                "处理超时（超过 %d 秒）。工作表很多或表格极复杂时可加大 --timeout，\n"
+                "例如：--timeout 3600" % budget
             )
+        timings["export"] = round(time.perf_counter() - t_phase, 3)
+        _vprint("  [verbose] LibreOffice 导出 %.2fs" % timings["export"])
         if not json_out.exists():
             raise SystemExit("导出失败（退出码 %s），请检查上面的错误信息。" % rc)
 
         data = json.loads(json_out.read_text(encoding="utf-8"))
         if data.get("error"):
-            raise SystemExit(
-                "导出中止：%s。\n  请检查 --sheets 里的工作表名是否与表格里完全一致"
-                "（含空格、全半角括号）。" % data["error"]
+            message = "导出中止：%s。" % data["error"]
+            hint = data.get("hint") or (
+                "请检查 --sheets / --exclude-sheets 里的工作表名是否与工作簿完全一致"
+                "（含空格、全半角括号）。"
             )
+            raise SystemExit(message + "\n  " + hint)
         if rc != 0:
             raise SystemExit("导出失败（退出码 %s），请检查上面的错误信息。" % rc)
         items = data.get("results", [])
@@ -1419,7 +1806,7 @@ def run_one(args):
         failed = [i for i in items if not i.get("pdf")]
         print("导出完成：成功 %d 张，失败 %d 张" % (len(ok), len(failed)))
         for f in failed:
-            print("  失败: %s -> %s" % (f["sheet"], f.get("error")))
+            _echo_error("  失败: %s -> %s" % (f["sheet"], f.get("error")))
 
         # 字体兼容结果
         fonts = data.get("fonts") or {}
@@ -1470,21 +1857,24 @@ def run_one(args):
         if need_stamp:
             ensure_stamp_lib()
 
+        # 每个分表 PDF 只打开一次：同时取页数、错误值与字体审计；
+        # --no-audit 时跳过文本/字体扫描，只统计页数。
+        audit_enabled = not getattr(args, "no_audit", False)
         error_report = {}
+        font_audit = {}
+        t_phase = time.perf_counter()
         for item in items:
-            if item.get("pdf"):
-                errs = scan_pdf_errors(item["pdf"])
-                if errs:
-                    error_report[item["sheet"]] = errs
-
-        def collect_font_audit():
-            audit = {}
-            for item in items:
-                if item.get("pdf") and os.path.exists(item["pdf"]):
-                    issues = audit_pdf_fonts(item["pdf"])
-                    if issues:
-                        audit[item["sheet"]] = issues
-            return audit
+            pdf = item.get("pdf")
+            if not pdf or not os.path.exists(pdf):
+                continue
+            info = inspect_pdf(pdf, check_errors=audit_enabled, check_fonts=audit_enabled)
+            if info.get("pages"):
+                item["pages"] = info["pages"]
+            if info["errors"]:
+                error_report[item["sheet"]] = info["errors"]
+            if info["fonts"]:
+                font_audit[item["sheet"]] = info["fonts"]
+        timings["audit"] = round(time.perf_counter() - t_phase, 3)
 
         def build_report(merged=None, stamped=None, audit=None):
             return {
@@ -1498,13 +1888,17 @@ def run_one(args):
                         "pages": i.get("pages"), "bytes": i.get("bytes"),
                         "patched": i.get("patched", 0),
                         "font_fixed": i.get("font_fixed", 0),
+                        "repeat_header": i.get("repeat_header"),
+                        "auto_width": i.get("auto_width"),
+                        "auto_layout": i.get("auto_layout"),
                         "error": i.get("error"),
                     }
                     for i in items
                 ],
                 "summary": {
                     "sheets": len(ok), "failed": len(failed),
-                    "pages": merged[0] if merged else None,
+                    "pages": merged[0] if merged else (
+                        sum(i.get("pages") or 0 for i in items) or None),
                     "patched": sum(i.get("patched", 0) for i in items),
                     "font_fixed": total_font_fixed,
                 },
@@ -1518,15 +1912,33 @@ def run_one(args):
                     "pages": merged[0] if merged else None,
                 },
                 "stamped": stamped or [],
+                "timings": dict(timings),
             }
+
+        def _finish_timings():
+            timings["total"] = round(time.perf_counter() - t_start, 3)
+            try:
+                setattr(args, "_last_timings", dict(timings))
+            except Exception:
+                pass
+            if _VERBOSE and not _QUIET:
+                parts = [
+                    "%s=%.2fs" % (key, timings[key])
+                    for key in ("analyze", "export", "merge", "stamp", "audit", "total")
+                    if key in timings
+                ]
+                _vprint("  [verbose] 耗时：" + "，".join(parts))
 
         if args.no_merge:
             try:
                 json_out.unlink()
             except Exception:
                 pass
+            _ensure_budget("叠印")
+            t_phase = time.perf_counter()
             stamped = enhance_outputs(args, None, items)
-            font_audit = collect_font_audit()
+            timings["stamp"] = round(time.perf_counter() - t_phase, 3)
+            _finish_timings()
             print("\n分表 PDF 目录：%s" % workdir)
             if stamped:
                 print("已叠加页眉/页脚/页码/水印：%d 个 PDF" % len(stamped))
@@ -1544,13 +1956,18 @@ def run_one(args):
         else:
             out = workdir / (src.stem + "_合并.pdf")
 
+        _ensure_budget("合并")
+        t_phase = time.perf_counter()
         pages, out = merge_pdfs(
             items, out, bookmarks=not args.no_bookmarks, title=src.stem
         )
+        timings["merge"] = round(time.perf_counter() - t_phase, 3)
         size_mb = out.stat().st_size / 1024 / 1024
 
         stamped = []
         if need_stamp:
+            _ensure_budget("叠印")
+            t_phase = time.perf_counter()
             # 合并文件按整份文档总页数编号；分表文件各自独立编号
             stamp_pdf(str(out), header=args.header, footer=args.footer,
                       page_number=bool(args.page_number), watermark=args.watermark,
@@ -1573,9 +1990,9 @@ def run_one(args):
                                   image_opacity=getattr(args, "watermark_image_opacity", 0.15),
                                   image_scale=getattr(args, "watermark_image_scale", 0.4))
                         stamped.append(item["pdf"])
+            timings["stamp"] = round(time.perf_counter() - t_phase, 3)
             size_mb = out.stat().st_size / 1024 / 1024
 
-        font_audit = collect_font_audit()
         print("\n合并完成：%s" % out)
         print("  工作表 %d 个，共 %d 页，%.2f MB" % (len(ok), pages, size_mb))
         if stamped:
@@ -1591,15 +2008,17 @@ def run_one(args):
             i["sheet"]
             for i in items
             if i.get("pages", 0) > 1 and header_info.get(i["sheet"]) is False
+            and not i.get("repeat_header")
         ]
         if no_header:
             print("\n提示：以下工作表跨页，但源文件未设置「打印标题行」，第 2 页起不会有表头：")
             for name in no_header:
                 print("    - %s" % name)
-            print("  如需每页重复表头：Excel 中【页面布局 → 打印标题 → 顶端标题行】填 $1:$1，")
-            print("  保存后重新运行本脚本即可（导出会忠实沿用该设置）。")
+            print("  如需每页重复表头：可加 --repeat-header 1:1 自动重复首行，")
+            print("  或在 Excel 中【页面布局 → 打印标题 → 顶端标题行】填 $1:$1 后重新运行。")
         print_error_report(error_report)
         print_font_report(font_audit)
+        _finish_timings()
         write_report(args, build_report(merged=(pages, out), stamped=stamped, audit=font_audit))
         if args.open:
             open_path(out)
@@ -1632,53 +2051,77 @@ def run_one(args):
                             f.unlink()
                         except Exception:
                             pass
+
         if profile:
             shutil.rmtree(profile, ignore_errors=True)
         if upgrade_dir:
             shutil.rmtree(upgrade_dir, ignore_errors=True)
 
 
+class Tee:
+    """把输出同时写到控制台流与日志文件；写日志失败不影响主流程。"""
+
+    def __init__(self, stream, log_path):
+        self.stream = stream
+        try:
+            self.file = open(log_path, "a", encoding="gbk", errors="replace")
+        except Exception:
+            self.file = None
+
+    def write(self, data):
+        try:
+            self.stream.write(data)
+        except Exception:
+            pass
+        if self.file is not None:
+            try:
+                self.file.write(data)
+                self.file.flush()
+            except Exception:
+                pass
+
+    def flush(self):
+        try:
+            self.stream.flush()
+        except Exception:
+            pass
+        if self.file is not None:
+            try:
+                self.file.flush()
+            except Exception:
+                pass
+
+    def isatty(self):
+        try:
+            return self.stream.isatty()
+        except Exception:
+            return False
+
+    def close(self):
+        if self.file is not None:
+            try:
+                self.file.close()
+            except Exception:
+                pass
+            self.file = None
+
+
 def install_tee(log_path):
-    """把 stdout/stderr 同时写到日志文件（GBK，与 cmd 控制台一致）。"""
-    class Tee:
-        def __init__(self, stream):
-            self.stream = stream
-            try:
-                self.file = open(log_path, "a", encoding="gbk", errors="replace")
-            except Exception:
-                self.file = None
+    """把 stdout/stderr 同时写到日志文件（GBK，与 cmd 控制台一致）。
 
-        def write(self, data):
-            try:
-                self.stream.write(data)
-            except Exception:
-                pass
-            if self.file is not None:
-                try:
-                    self.file.write(data)
-                    self.file.flush()
-                except Exception:
-                    pass
+    返回可用于 restore_tee() 还原流的令牌。
+    """
+    old_out, old_err = sys.stdout, sys.stderr
+    tee_out, tee_err = Tee(old_out, log_path), Tee(old_err, log_path)
+    sys.stdout, sys.stderr = tee_out, tee_err
+    return old_out, old_err, (tee_out, tee_err)
 
-        def flush(self):
-            try:
-                self.stream.flush()
-            except Exception:
-                pass
-            if self.file is not None:
-                try:
-                    self.file.flush()
-                except Exception:
-                    pass
 
-        def isatty(self):
-            try:
-                return self.stream.isatty()
-            except Exception:
-                return False
-
-    sys.stdout = Tee(sys.stdout)
-    sys.stderr = Tee(sys.stderr)
+def restore_tee(saved):
+    old_out, old_err, tees = saved
+    for tee in tees:
+        tee.close()
+    sys.stdout, sys.stderr = old_out, old_err
 
 
 def split_paths(raw):
@@ -1860,8 +2303,36 @@ def run_worker(ns_path, path):
     with _RUNNING_LOCK:
         _RUNNING.append(proc)
     _join_kill_job(proc)
+    chunks = []
+    reader = None
+    if _VERBOSE and not _QUIET:
+        # --verbose：逐行读取子进程输出并实时打印，长任务能看到工作表级进度；
+        # 结束后仍保留完整文本用于内部记录（--verbose 下不再整块重复打印）。
+        def _pump():
+            try:
+                for line in iter(proc.stdout.readline, b""):
+                    chunks.append(line)
+                    try:
+                        preview = line.decode("utf-8", "replace").rstrip("\r\n")
+                        print("  [%s] %s" % (Path(path).name, preview), flush=True)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        reader = threading.Thread(target=_pump, daemon=True)
+        reader.start()
     try:
-        out, _ = proc.communicate()
+        if reader is not None:
+            proc.wait()
+            reader.join(timeout=5.0)
+            out = b"".join(chunks)
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+        else:
+            out, _ = proc.communicate()
     finally:
         with _RUNNING_LOCK:
             if proc in _RUNNING:
@@ -1989,17 +2460,34 @@ def run_parallel(args, files, jobs):
     finally:
         shutil.rmtree(ns_dir, ignore_errors=True)
 
-    # 按文件原顺序输出明细，日志读起来才和命令行顺序一致
+    # 按文件原顺序输出明细，日志读起来才和命令行顺序一致。
+    # --verbose 时明细已在运行中逐行输出；--quiet 时只把失败文件明细写到 stderr。
     for idx in sorted(results):
         code, text = results[idx]
-        print("\n========== 第 %d/%d 个文件 ==========" % (idx, total))
-        sys.stdout.write(text if text.endswith("\n") else text + "\n")
+        if _VERBOSE and not _QUIET:
+            continue
+        if _QUIET:
+            if not code:
+                continue
+            stream = sys.stderr
+        else:
+            stream = sys.stdout
+        try:
+            print("\n========== 第 %d/%d 个文件 ==========" % (idx, total), file=stream)
+            stream.write(text if text.endswith("\n") else text + "\n")
+            stream.flush()
+        except Exception:
+            pass
 
     failed = [idx for idx in results if results[idx][0]]
-    print("\n全部完成：%d 个文件，用时 %.1f 秒，%s"
-          % (total, time.time() - started,
-             "全部成功" if not failed else "失败 %d 个（第 %s 个）"
-             % (len(failed), "、".join(str(i) for i in sorted(failed)))))
+    summary = ("\n全部完成：%d 个文件，用时 %.1f 秒，%s"
+               % (total, time.time() - started,
+                  "全部成功" if not failed else "失败 %d 个（第 %s 个）"
+                  % (len(failed), "、".join(str(i) for i in sorted(failed)))))
+    if failed:
+        _echo_error(summary)
+    elif not _QUIET:
+        print(summary)
     return rc
 
 
@@ -2038,6 +2526,8 @@ def main(argv=None):
         for key, value in options.items():
             setattr(args, key, value)
 
+    _configure_verbosity(args)
+    _set_quiet(bool(getattr(args, "quiet", False)))
     if args.log_file:
         install_tee(args.log_file)
 
@@ -2048,12 +2538,12 @@ def main(argv=None):
 
     if getattr(args, "list_sheets", False):
         if not files:
-            print("没有指定 Excel 文件。用法见 --help。")
+            _echo_error("没有指定 Excel 文件。用法见 --help。")
             return 1
         all_ok = True
         for path in files:
             if not Path(path).expanduser().is_file():
-                print("找不到输入文件：%s" % path)
+                _echo_error("找不到输入文件：%s" % path)
                 all_ok = False
                 continue
             if not describe_sheets(path):
@@ -2061,7 +2551,7 @@ def main(argv=None):
         return 0 if all_ok else 1
 
     if not files:
-        print("没有指定 Excel 文件。用法见 --help。")
+        _echo_error("没有指定 Excel 文件。用法见 --help。")
         return 1
     if len(files) > 1 and args.output:
         print("提示：一次处理多个文件时，-o 会被每个文件依次覆盖，建议改用 --outdir；"
@@ -2089,7 +2579,7 @@ def main(argv=None):
             shared_proc, shared_port, shared_profile = start_shared_soffice()
             args.soffice_port = shared_port
         except SystemExit as exc:
-            print(exc)
+            _echo_error(exc)
             return 1
 
     rc = 0
@@ -2110,13 +2600,13 @@ def main(argv=None):
             try:
                 result = run_one(args)
             except SystemExit as exc:
-                print(exc)
+                _echo_error(exc)
                 result = 1
             except KeyboardInterrupt:
                 print("\n已取消。")
                 return 130
             except Exception as exc:  # noqa: BLE001 - 单个文件出错不应中断整批
-                print("处理失败：%s: %s" % (type(exc).__name__, exc))
+                _echo_error("处理失败：%s: %s" % (type(exc).__name__, exc))
                 result = 1
             finally:
                 args.outdir = saved_outdir
@@ -2175,6 +2665,37 @@ def _options_to_argv(options):
     return argv
 
 
+def _convert_parallel(args, files, jobs):
+    """Python API 的并行转换：复用 run_parallel 子进程池，并从报告文件回收结果。"""
+    report_dir = None
+    saved_report = args.report
+    try:
+        if not saved_report:
+            report_dir = tempfile.mkdtemp(prefix="xlsx2pdf_api_reports_")
+            args.report = report_dir
+        rc = run_parallel(args, files, jobs)
+        reports = []
+        for path in files:
+            rp = report_path_for(args, path, True)
+            payload = {}
+            if rp and os.path.exists(rp):
+                try:
+                    payload = json.loads(Path(rp).read_text(encoding="utf-8"))
+                except Exception:
+                    payload = {}
+            reports.append(payload)
+        if rc:
+            raise Xlsx2PdfError(
+                "xlsx2pdf 并行转换存在失败文件（退出码 %s）" % rc,
+                report=reports, returncode=rc,
+            )
+        return reports[0] if len(reports) == 1 else reports
+    finally:
+        args.report = saved_report
+        if report_dir:
+            shutil.rmtree(report_dir, ignore_errors=True)
+
+
 def convert(input_path, output=None, outdir=None, **options):
     """Python API：把一个 Excel 工作簿（或目录）转换为 PDF，返回导出报告。
 
@@ -2182,8 +2703,11 @@ def convert(input_path, output=None, outdir=None, **options):
         convert("报表.xlsx", output="报表.pdf")
         convert("报表.xlsx", outdir="out", sheets=["1", "3-5"], no_merge=True)
         convert("报表.xlsx", page_number=True, watermark="内部资料")
+        convert("报表.xlsx", log_file="run.log", jobs=2)
+        convert("报表.xlsx", list_sheets=True)   # 只列工作表信息，不转换
 
     单文件返回报告字典；目录/多文件返回报告字典列表（需用 outdir 而非 output）。
+    list_sheets=True 时返回 {"source": ..., "sheets": [...]}（单文件）或该结构的列表。
     失败时抛出 Xlsx2PdfError（含 .report 与 .returncode）；转换过程中的提示仍打印到
     标准输出，便于在 Jupyter/脚本里看到进度与字体映射信息。
     """
@@ -2198,39 +2722,98 @@ def convert(input_path, output=None, outdir=None, **options):
     except SystemExit as exc:
         raise ValueError("无效的 xlsx2pdf 参数：%s" % exc) from None
 
-    files = expand_inputs([str(input_path)], getattr(args, "recursive", False))
-    if not files:
-        raise Xlsx2PdfError("没有找到可转换的 Excel 文件：%s" % input_path)
-    if len(files) > 1 and output is not None:
-        raise ValueError("批量/目录转换请使用 outdir，不要指定单个 output 文件")
-    reports = []
-    for path in files:
-        args.input = path
-        saved_outdir = args.outdir
-        saved_report = args.report
-        extra_outdir = per_file_outdir(args, path, len(files) > 1)
-        if extra_outdir:
-            args.outdir = extra_outdir
-        extra_report = report_path_for(args, path, len(files) > 1)
-        if extra_report:
-            args.report = extra_report
+    prev_verbose = _VERBOSE
+    _configure_verbosity(args)
+    quiet_token = _set_quiet(bool(getattr(args, "quiet", False)))
+    teed = None
+    if args.log_file:
+        teed = install_tee(args.log_file)
+
+    try:
+        files = expand_inputs([str(input_path)], getattr(args, "recursive", False))
+        if not files:
+            raise Xlsx2PdfError("没有找到可转换的 Excel 文件：%s" % input_path)
+        if len(files) > 1 and output is not None:
+            raise ValueError("批量/目录转换请使用 outdir，不要指定单个 output 文件")
+
+        if getattr(args, "list_sheets", False):
+            payloads = []
+            for path in files:
+                p = Path(path).expanduser()
+                if not p.is_file():
+                    raise Xlsx2PdfError("找不到输入文件：%s" % path)
+                try:
+                    info = list_sheets_info(p)
+                except ValueError as exc:
+                    raise Xlsx2PdfError(str(exc)) from None
+                payloads.append({"source": str(p), "sheets": info})
+            return payloads[0] if len(payloads) == 1 else payloads
+
+        for path in files:
+            if not Path(path).expanduser().is_file():
+                raise Xlsx2PdfError("找不到输入文件：%s" % path)
+
+        orig_port = getattr(args, "soffice_port", None)
+        if getattr(args, "reuse_soffice", False) or orig_port:
+            args.jobs = 1
+        jobs = resolve_jobs(args.jobs, len(files), bool(args.output))
+        if jobs > 1:
+            return _convert_parallel(args, files, jobs)
+
+        shared_proc = None
+        shared_profile = None
+        if len(files) > 1 and getattr(args, "reuse_soffice", False) and not orig_port:
+            try:
+                shared_proc, shared_port, shared_profile = start_shared_soffice()
+            except SystemExit as exc:
+                raise Xlsx2PdfError(str(exc)) from None
+            args.soffice_port = shared_port
+
+        reports = []
         try:
-            rc = run_one(args)
-        except SystemExit as exc:
-            raise Xlsx2PdfError(
-                str(exc), report=getattr(args, "_last_report", None)
-            ) from None
+            for path in files:
+                args.input = path
+                saved_outdir = args.outdir
+                saved_report = args.report
+                extra_outdir = per_file_outdir(args, path, len(files) > 1)
+                if extra_outdir:
+                    args.outdir = extra_outdir
+                extra_report = report_path_for(args, path, len(files) > 1)
+                if extra_report:
+                    args.report = extra_report
+                try:
+                    rc = run_one(args)
+                except SystemExit as exc:
+                    raise Xlsx2PdfError(
+                        str(exc), report=getattr(args, "_last_report", None)
+                    ) from None
+                except KeyboardInterrupt:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - API 统一包装为可捕获异常
+                    raise Xlsx2PdfError(
+                        "转换失败：%s: %s" % (type(exc).__name__, exc),
+                        report=getattr(args, "_last_report", None),
+                    ) from exc
+                finally:
+                    args.outdir = saved_outdir
+                    args.report = saved_report
+                payload = getattr(args, "_last_report", None)
+                if rc:
+                    raise Xlsx2PdfError(
+                        "xlsx2pdf 转换失败（退出码 %s）" % rc,
+                        report=payload, returncode=rc,
+                    )
+                reports.append(payload or {})
         finally:
-            args.outdir = saved_outdir
-            args.report = saved_report
-        payload = getattr(args, "_last_report", None)
-        if rc:
-            raise Xlsx2PdfError(
-                "xlsx2pdf 转换失败（退出码 %s）" % rc,
-                report=payload, returncode=rc,
-            )
-        reports.append(payload or {})
-    return reports[0] if len(reports) == 1 else reports
+            if shared_proc is not None or shared_profile is not None:
+                stop_shared_soffice(shared_proc, shared_profile)
+                args.soffice_port = orig_port
+        return reports[0] if len(reports) == 1 else reports
+    finally:
+        if teed is not None:
+            restore_tee(teed)
+        _restore_quiet(quiet_token)
+        _configure_verbosity(argparse.Namespace(verbose=prev_verbose, quiet=False))
 
 
 if __name__ == "__main__":

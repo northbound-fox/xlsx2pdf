@@ -1,5 +1,27 @@
 # 更新记录
 
+## 未发布（基于 v1.3.0 的性能与体验优化批次）
+
+### 性能优化
+- 预读 `analyze_source` 改为 openpyxl 只读模式成对迭代，按开关与工作表选择器按需扫描；120 万单元格大表预读耗时 13.79s → 8.81s，峰值 RSS 1042.5MB → 69.5MB（-93.3%）。
+- 字体解析映射预构建并 memo，系统字体枚举进程内缓存；`rewrite_xlsx_fonts` 非目标 zip 条目流式拷贝，无替换时不改写副本。
+- PDF 后处理 `inspect_pdf()` 单次打开同时取页数/错误值/字体审计，Reader 显式关闭；新增 `--no-audit`；合并 PDF 直接流式写盘（去掉整份 `BytesIO` 副本）。
+- `find_soffice` / `find_lo_python` 结果缓存；`scripts/benchmark.py` 支持 `--workload analyze|convert|all`、`--json` 与峰值 RSS 采样。
+
+### 新增功能与易用性
+- `--repeat-header [ROWS]`：为未设置打印标题行的表自动设置跨页重复表头行（默认关闭）。
+- `--auto-layout` / `--min-scale`：按已用列宽自动选择横向/一页宽，并提示预计缩放过低的可读性风险。
+- `--auto-width`：按内容设置列宽（`OptimalWidth`）。
+- `--paper` 新增 `a5` / `b5` / `legal`。
+- `--quiet` / `--verbose`：安静模式仅错误输出到 stderr；详细模式输出各阶段耗时与并行逐行进度。
+- Python API `convert()` 对齐 CLI：支持 `log_file`、`list_sheets`、`reuse_soffice`、`jobs`、`soffice_port`，异常统一包装为 `Xlsx2PdfError`；`--no-merge` 报告补齐页数。
+
+### 正确性与边界修复
+- 修复 `--landscape force` / `portrait` 在 `--paper auto` 下未同步交换页面宽高、PDF 仍为纵向的问题。
+- `--skip-empty` 改用 UNO `queryContentCells` 判定：忽略仅格式/纯空白字符串表，数值 0 与公式仍保留。
+- 错误扫描补充 `#CALC!`；字体审计支持页面树继承的 Resources；预读失败给出明确诊断；`--timeout` 覆盖单文件导出与后处理预算。
+- 测试扩充至 38 个用例（新增 `tests/test_optimizations.py`），基准数据保存于 `docs/benchmarks/`。
+
 ## v1.3.0（2026-12-18）
 
 ### 新功能

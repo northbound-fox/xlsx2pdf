@@ -43,9 +43,18 @@ xlsx2pdf solves this workflow end to end:
 - **Sheet & batch controls** — choose sheets by name/index/range, exclude sheets, skip hidden or
   empty sheets, list sheets, recurse directories, skip `~$` lock files, automatic parallel jobs.
 - **Reports & repeatable presets** — JSON report with font mappings, patched formulas, errors,
-  audit and page counts; JSON config with defaults and per-sheet page overrides.
+  audit, page counts and stage timings; JSON config with defaults and per-sheet page overrides.
 - **Optional PDF stamps** — header/footer text, `第 X 页 / 共 Y 页` page numbers and diagonal text
   watermark (requires optional `pymupdf`).
+- **Layout controls (opt-in)** — `--repeat-header 1:1` repeats header rows when no print titles are
+  set, `--auto-layout` chooses landscape / fit-to-width from used column widths with `--min-scale`
+  readability warnings, `--auto-width` applies optimal column widths; paper sizes include
+  `a4/a3/a5/b5/letter/legal`.
+- **Performance & observability** — read-only paired openpyxl pre-analysis (large-table peak RSS
+  reduced by ~93%), cached font resolution, streaming zip rewrite, single-pass PDF inspection
+  (`--no-audit` to skip), direct-to-file merge, `--quiet` / `--verbose` stage timings and
+  line-streamed parallel progress, plus `scripts/benchmark.py --workload all --json out.json` with
+  peak RSS sampling.
 
 ## Requirements
 
@@ -134,6 +143,16 @@ xlsx2pdf report.xlsx --watermark-image logo.png \
 xlsx2pdf reports-dir --reuse-soffice
 # or connect to an existing headless listener
 xlsx2pdf report.xlsx --soffice-port 2002
+
+# Repeat header rows on every page (only affects sheets without print titles)
+xlsx2pdf report.xlsx --repeat-header 1:1
+
+# Opt-in auto layout / optimal column widths, with readability warning threshold
+xlsx2pdf wide.xlsx --auto-layout --min-scale 0.5 --auto-width
+
+# Quiet mode (errors on stderr) or verbose stage timings / live parallel progress
+xlsx2pdf report.xlsx --quiet
+xlsx2pdf batch-dir --verbose --jobs 2
 ```
 
 Default output:
@@ -165,8 +184,10 @@ report = convert(
 print(report["merged"]["path"], report["summary"]["pages"])
 ```
 
-`convert()` accepts the same option names as the CLI (snake_case or hyphenated). It returns the
-report dictionary and raises `northbound_xlsx2pdf.Xlsx2PdfError` (with `.report` and `.returncode`) on failure.
+`convert()` accepts the same option names as the CLI (snake_case or hyphenated) — including
+`log_file`, `list_sheets`, `reuse_soffice`, `jobs` and `soffice_port`. It returns the report
+dictionary (or `{"source": ..., "sheets": [...]}` with `list_sheets=True`) and raises
+`northbound_xlsx2pdf.Xlsx2PdfError` (with `.report` and `.returncode`) on failure.
 
 ## Configuration file
 
@@ -207,7 +228,8 @@ pip install -r requirements.txt
 pip install build twine
 python -m unittest discover -s tests -v
 python scripts/build_release.py v1.3.0        # portable zip in dist/
-python scripts/benchmark.py --copies 4       # performance comparison
+python scripts/benchmark.py --copies 4       # serial / reuse / parallel comparison
+python scripts/benchmark.py --workload all --copies 3 --json docs/benchmarks/latest.json
 python scripts/verify_pypi.py 1.3.0        # clean-venv verification from PyPI
 python -m build                               # sdist + wheel in dist/
 ```
