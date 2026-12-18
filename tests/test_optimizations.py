@@ -339,6 +339,13 @@ class ApiConsistencyTests(unittest.TestCase):
 
 
 class LayoutAndOptionTests(unittest.TestCase):
+    def test_version_consistent_with_pyproject(self):
+        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject)
+        self.assertIsNotNone(match)
+        self.assertEqual(xlsx2pdf_pkg.__version__, match.group(1))
+        self.assertRegex(xlsx2pdf_pkg.__version__, r"^\d+\.\d+\.\d+$")
+
     def test_parse_repeat_rows(self):
         parse = xlsx2pdf._lo_export.parse_repeat_rows
         self.assertEqual(parse("1:1"), (0, 0))

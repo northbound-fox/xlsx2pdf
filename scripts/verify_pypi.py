@@ -4,8 +4,8 @@
 
 用法：
     python scripts/verify_pypi.py                  # 版本取自 pyproject.toml
-    python scripts/verify_pypi.py 1.3.0 --sample sample/示例报表.xlsx
-    python scripts/verify_pypi.py 1.3.0 --no-convert
+    python scripts/verify_pypi.py 1.4.0 --sample sample/示例报表.xlsx
+    python scripts/verify_pypi.py 1.4.0 --no-convert
 """
 
 import argparse
@@ -50,7 +50,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if not args.version:
-        print("无法确定版本号，请显式传入，例如 1.3.0", file=sys.stderr)
+        print("无法确定版本号，请显式传入，例如 1.4.0", file=sys.stderr)
         return 1
     spec = "northbound-xlsx2pdf==%s" % args.version
     tmp = Path(tempfile.mkdtemp(prefix="xlsx2pdf_verify_"))

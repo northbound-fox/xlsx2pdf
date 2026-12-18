@@ -42,6 +42,8 @@ RELEASE_FILES = [
     "docs/demo.png",
     "docs/COMPARISON.md",
     "docs/RELEASING.md",
+    "docs/benchmarks/baseline.json",
+    "docs/benchmarks/optimized.json",
     "scripts/benchmark.py",
     "scripts/verify_pypi.py",
     "sample/make_sample.py",

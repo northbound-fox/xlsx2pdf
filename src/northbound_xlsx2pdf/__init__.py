@@ -11,7 +11,7 @@ Python API 示例::
     print(report["merged"]["path"])
 """
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 from .cli import Xlsx2PdfError, convert  # noqa: E402
 

@@ -5,8 +5,11 @@
 同步修改：
 
 - `src/northbound_xlsx2pdf/__init__.py` 的 `__version__`
+- `src/northbound_xlsx2pdf/cli.py` 兼容脚本模式时的 `__version__` 回退值
 - `pyproject.toml` 的 `project.version`
 - `CHANGELOG.md` 增加对应版本段落
+- `README.md` / `README_EN.md`、`docs/RELEASING.md`、`.github/workflows/release.yml`
+  示例，以及 `scripts/verify_pypi.py` 中的版本示例
 
 ## 2. 本地验证
 
@@ -33,8 +36,8 @@ python scripts/build_release.py vX.Y.Z  # dist/xlsx2pdf-X.Y.Z.zip
 6. 可选发布 PyPI，并在发布后于全新环境从 PyPI 安装复测 `--version` 与 API 导入。
 
 ```bash
-git tag -a v1.3.0 -m "xlsx2pdf v1.3.0"
-git push origin v1.3.0
+git tag -a v1.4.0 -m "xlsx2pdf v1.4.0"
+git push origin v1.4.0
 ```
 
 ## 4. 启用 PyPI Trusted Publishing（可选）

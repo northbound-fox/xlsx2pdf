@@ -227,10 +227,10 @@ xlsx2pdf report.xlsx --config report.json -o final.pdf --report quality.json
 pip install -r requirements.txt
 pip install build twine
 python -m unittest discover -s tests -v
-python scripts/build_release.py v1.3.0        # portable zip in dist/
+python scripts/build_release.py v1.4.0        # portable zip in dist/
 python scripts/benchmark.py --copies 4       # serial / reuse / parallel comparison
 python scripts/benchmark.py --workload all --copies 3 --json docs/benchmarks/latest.json
-python scripts/verify_pypi.py 1.3.0        # clean-venv verification from PyPI
+python scripts/verify_pypi.py 1.4.0        # clean-venv verification from PyPI
 python -m build                               # sdist + wheel in dist/
 ```
 

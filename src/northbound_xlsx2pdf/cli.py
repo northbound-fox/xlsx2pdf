@@ -139,7 +139,7 @@ try:
 except ImportError:  # 兼容直接按脚本路径运行
     import wps_fonts as _wps_fonts
     import lo_export as _lo_export
-    __version__ = "1.3.0"
+    __version__ = "1.4.0"
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 EXPORTER = PACKAGE_DIR / "lo_export.py"

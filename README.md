@@ -44,7 +44,7 @@ pip install "northbound-xlsx2pdf @ git+https://github.com/northbound-fox/xlsx2pd
 pip install "northbound-xlsx2pdf[stamp] @ git+https://github.com/northbound-fox/xlsx2pdf.git"
 
 # 或安装 Release 里的 wheel
-pip install northbound_xlsx2pdf-1.3.0-py3-none-any.whl
+pip install northbound_xlsx2pdf-1.4.0-py3-none-any.whl
 
 # Docker（GHCR 已提供 core 与 full 两个标签）
 docker run --rm -v "$PWD:/work" ghcr.io/northbound-fox/xlsx2pdf:latest /work/报表.xlsx
