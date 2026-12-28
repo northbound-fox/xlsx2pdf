@@ -248,6 +248,7 @@ xlsx2pdf 报表.xlsx --soffice-port 2002
 - **PDF 后处理单通道**：`inspect_pdf()` 一次打开同时获取页数、Excel 错误值与字体审计；`--no-audit` 可跳过文本/字体扫描；Reader 均显式关闭。
 - **合并写盘去双缓冲**：合并 PDF 直接流式写入目标文件（不再整份序列化进 `BytesIO`），保留目标被占用时自动换名重试。
 - **环境探测缓存**：`find_soffice` / `find_lo_python` 结果进程内缓存。
+- **启动与预读重叠（v1.4.1）**：校验通过后立即拉起 LibreOffice，同时做 `analyze_source`；端口探测改为短间隔退避。`--jobs 1` 的多文件转换会自动复用同一个 LibreOffice 实例。
 
 实测数据（Windows + Python 3.13 + LibreOffice 26.2，`scripts/benchmark.py --workload all --copies 3 --json ...`）：
 
@@ -491,7 +492,8 @@ python xlsx2pdf.py 报表.xlsx --config 报表.json -o 报表_打印版.pdf --re
 
 一次拖入 / 传入多个文件时，默认**自动并发**：并发数 = `min(4, CPU 核数, 文件数)`，
 单个文件时恒为 1（并发没有意义）。想强制逐个转换用 `--jobs 1`，
-想固定并发数用 `--jobs N`。
+想固定并发数用 `--jobs N`。`--jobs 1` 或 `-o` 导致的单路批量转换会自动复用同一个
+LibreOffice 实例，不必再手动加 `--reuse-soffice`。
 
 ```
 拖入 5 个表 →  并行转换 5 个文件（同时最多 4 个）…

@@ -129,12 +129,14 @@ def connect(port, timeout=90.0):
     url = "uno:socket,host=127.0.0.1,port=%d;urp;StarOffice.ComponentContext" % port
     deadline = time.time() + timeout
     last_err = None
+    delay = 0.05
     while time.time() < deadline:
         try:
             return resolver.resolve(url)
         except Exception as exc:  # noqa: BLE001 - UNO 异常类型不稳定
             last_err = exc
-            time.sleep(0.5)
+            time.sleep(delay)
+            delay = min(0.25, delay * 1.4)
     raise RuntimeError("无法连接 LibreOffice UNO 服务：%s" % last_err)
 
 
@@ -615,6 +617,19 @@ def _apply_overrides_all(style_snapshot, override_args):
             pass
 
 
+def _apply_font_to_target(target, font_name, all_slots):
+    if all_slots:
+        for prop in ("CharFontName", "CharFontNameComplex"):
+            try:
+                setattr(target, prop, font_name)
+            except Exception:
+                pass
+    try:
+        target.CharFontNameAsian = font_name
+    except Exception:
+        pass
+
+
 def apply_font_overrides(sheet, coords, font_name, all_slots=True):
     """字体误用单元格纠偏。
 
@@ -629,16 +644,7 @@ def apply_font_overrides(sheet, coords, font_name, all_slots=True):
             cell = sheet.getCellByPosition(int(col), int(row))
         except Exception:
             continue
-        if all_slots:
-            for prop in ("CharFontName", "CharFontNameComplex"):
-                try:
-                    setattr(cell, prop, font_name)
-                except Exception:
-                    pass
-        try:
-            cell.CharFontNameAsian = font_name
-        except Exception:
-            pass
+        _apply_font_to_target(cell, font_name, all_slots)
         fixed += 1
     return fixed
 
@@ -881,6 +887,9 @@ def main():
                 # 其他表仍在文档中，跨表公式引用不会失效。
                 # 注意：隐藏表的"打印区域"(PrintAreas) 仍会被当成独立打印作业输出，
                 # 导致每个 PDF 末尾混入一页别人的内容，必须一并清空。
+                # Calc 不允许隐藏最后一张可见表，因此必须先保证目标表可见。
+                if not sheet.IsVisible:
+                    sheet.IsVisible = True
                 for other_name in original:
                     if other_name == name:
                         continue
@@ -892,10 +901,6 @@ def main():
                             other.PrintAreas = ()
                     except Exception:
                         pass
-
-                # 目标表若本身隐藏，需临时打开才会被导出
-                if not sheet.IsVisible:
-                    sheet.IsVisible = True
 
                 try:
                     doc.getCurrentController().setActiveSheet(sheet)

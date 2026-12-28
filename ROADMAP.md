@@ -30,6 +30,8 @@ Items marked ✅ are shipped, 🚧 in progress / partial, and ⏳ planned.
   `--auto-width`, paper sizes `a5` / `b5` / `legal`, robust `--skip-empty`
 - ✅ Python API parity (`log_file`, `list_sheets`, `reuse_soffice`, `jobs`,
   `soffice_port`, `Xlsx2PdfError` wrapping)
+- ✅ Performance: overlap LibreOffice startup with pre-analysis and auto-reuse
+  soffice for serial batches
 
 ## Next
 

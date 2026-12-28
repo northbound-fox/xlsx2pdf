@@ -139,7 +139,7 @@ try:
 except ImportError:  # 兼容直接按脚本路径运行
     import wps_fonts as _wps_fonts
     import lo_export as _lo_export
-    __version__ = "1.4.0"
+    __version__ = "1.4.1"
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 EXPORTER = PACKAGE_DIR / "lo_export.py"
@@ -225,13 +225,32 @@ def free_port():
 
 def wait_port(port, timeout=60.0):
     deadline = time.time() + timeout
+    delay = 0.05
     while time.time() < deadline:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(1.0)
+            s.settimeout(0.2)
             if s.connect_ex(("127.0.0.1", port)) == 0:
                 return True
-        time.sleep(0.3)
+        time.sleep(delay)
+        delay = min(0.2, delay * 1.5)
     return False
+
+
+def soffice_listener_cmd(soffice, profile, port):
+    """构造 headless LibreOffice 监听命令，供单次转换与共享实例复用。"""
+    return [
+        soffice, "--headless", "--invisible", "--nologo", "--nodefault",
+        "--norestore", "--nofirststartwizard",
+        "-env:UserInstallation=%s" % Path(profile).as_uri(),
+        "--accept=socket,host=127.0.0.1,port=%d;urp;StarOffice.ComponentContext" % port,
+    ]
+
+
+def launch_soffice_listener(soffice, profile, port):
+    return subprocess.Popen(
+        soffice_listener_cmd(soffice, profile, port),
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+    )
 
 
 def upgrade_xls_to_xlsx(soffice, src, timeout=300):
@@ -273,15 +292,7 @@ def start_shared_soffice(soffice=None, timeout=90.0):
     soffice = soffice or find_soffice()
     profile = Path(tempfile.mkdtemp(prefix="lo_shared_profile_"))
     port = free_port()
-    cmd = [
-        soffice, "--headless", "--invisible", "--nologo", "--nodefault",
-        "--norestore", "--nofirststartwizard",
-        "-env:UserInstallation=%s" % profile.as_uri(),
-        "--accept=socket,host=127.0.0.1,port=%d;urp;StarOffice.ComponentContext" % port,
-    ]
-    proc = subprocess.Popen(
-        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
-    )
+    proc = launch_soffice_listener(soffice, profile, port)
     if not wait_port(port, timeout=timeout):
         stop_shared_soffice(proc, profile)
         raise SystemExit("共享 LibreOffice 启动超时（端口 %d 未就绪）。" % port)
@@ -1602,126 +1613,121 @@ def run_one(args):
             print("提示：源文件是老格式 .xls：可尝试转换，但无法自动规范化字体/回填公式缓存；")
             print("  建议加 --upgrade-xls 自动先转临时 .xlsx，或先在 WPS/Excel 中另存为 .xlsx。")
 
-    # 按需预读：关闭缓存回填时不再读取数值视图，关闭字体重写时不做字体判定；
-    # 只扫描会被导出的工作表，避免为未选中的大表付出扫描成本。
-    t_phase = time.perf_counter()
-    pre_diag = {}
-    header_info, cache_map, font_overrides = analyze_source(
-        export_src,
-        need_cache=not args.no_cache_fallback,
-        need_fonts=not getattr(args, "no_font_fix", False),
-        need_titles=not getattr(args, "no_merge", False),
-        sheets_spec=getattr(args, "sheets", "") or "",
-        exclude_spec=getattr(args, "exclude_sheets", "") or "",
-        skip_hidden=bool(getattr(args, "skip_hidden", False)),
-        diagnostics=pre_diag,
-    )
-    timings["analyze"] = round(time.perf_counter() - t_phase, 3)
-    _vprint("  [verbose] 预读分析 %.2fs" % timings["analyze"])
-    if pre_diag.get("error"):
-        print("  [warn] 源文件预读失败：%s" % pre_diag["error"])
-        print("  将跳过公式缓存回填与字体纠偏，直接由 LibreOffice 导出。")
-    elif pre_diag.get("warning"):
-        print("  [提示] %s" % pre_diag["warning"])
-    if args.no_cache_fallback:
-        cache_map = {}
-
-    header_label = src.stem
-    args.file_label = header_label
-
-    # 输出布局：
-    #   默认  -> <源目录>/<原名>_PDF/  内含各分表 PDF + <原名>_合并.pdf
-    #   --outdir DIR  -> 分表放到指定文件夹
-    #   --no-split    -> 分表用临时目录，结束后清理，只留合并文件
-    if args.outdir:
-        workdir = Path(args.outdir).expanduser().resolve()
-        auto_workdir = False
-    elif args.no_split:
-        workdir = Path(tempfile.mkdtemp(prefix="xlsx2pdf_"))
-        auto_workdir = True
-    else:
-        workdir = src.parent / (src.stem + "_PDF")
-        auto_workdir = False
-    workdir.mkdir(parents=True, exist_ok=True)
-
-    # 清掉上次导出残留的分表（只匹配 NN_xxx.pdf 这一专属命名）。
-    # 默认的 <原名>_PDF 是本工具自己创建的，可以放心清理；
-    # --outdir 指向的可能是用户自己的目录，除非显式 --clean，否则不动半个别的东西。
-    if auto_workdir is False and (not args.outdir or args.clean):
-        for stale in workdir.glob("[0-9][0-9]_*.pdf"):
-            try:
-                stale.unlink()
-            except Exception:
-                pass
-
-    json_out = workdir / "_result.json"
-    cache_path = workdir / "_cache.json"
-    if cache_map:
-        try:
-            cache_path.write_text(
-                json.dumps(cache_map, ensure_ascii=False), encoding="utf-8"
-            )
-        except Exception:
-            cache_path = None
-
-    font_overrides_path = None
-    fo = font_overrides or {}
-    if isinstance(fo, dict) and (fo.get("symbol") or fo.get("asian")):
-        try:
-            font_overrides_path = workdir / "_font_overrides.json"
-            font_overrides_path.write_text(json.dumps({
-                # 由导出器根据本次字体规范化结果选择默认中文字体，避免主进程二次枚举系统字体
-                "font": None,
-                "symbol": fo.get("symbol") or {},
-                "asian": fo.get("asian") or {},
-            }, ensure_ascii=False), encoding="utf-8")
-        except Exception:
-            font_overrides_path = None
-
-    sheet_overrides_path = None
-    sheet_overrides_cfg = getattr(args, "sheet_overrides", None) or {}
-    if isinstance(sheet_overrides_cfg, dict) and sheet_overrides_cfg:
-        try:
-            sheet_overrides_path = workdir / "_sheet_overrides.json"
-            sheet_overrides_path.write_text(
-                json.dumps(sheet_overrides_cfg, ensure_ascii=False),
-                encoding="utf-8",
-            )
-        except Exception:
-            sheet_overrides_path = None
-
+    # 先拉起 LibreOffice，再做预读：启动与分析重叠，缩短单文件总耗时。
+    workdir = None
+    auto_workdir = False
+    proc = None
+    profile = None
+    port = None
     shared_port = getattr(args, "soffice_port", None)
     if shared_port:
         port = int(shared_port)
-        profile = None
-        proc = None
-        if not wait_port(port, timeout=15.0):
-            if upgrade_dir:
-                shutil.rmtree(upgrade_dir, ignore_errors=True)
-            print("无法连接共享 LibreOffice 端口 %d。请确认已启动：" % port)
-            print("  soffice --headless --accept=\"socket,host=127.0.0.1,port=%d;urp;StarOffice.ComponentContext\"" % port)
-            return 1
     else:
         profile = Path(tempfile.mkdtemp(prefix="lo_profile_"))
         port = free_port()
-        cmd = [
-            soffice,
-            "--headless",
-            "--invisible",
-            "--nologo",
-            "--nodefault",
-            "--norestore",
-            "--nofirststartwizard",
-            "-env:UserInstallation=%s" % profile.as_uri(),
-            "--accept=socket,host=127.0.0.1,port=%d;urp;StarOffice.ComponentContext" % port,
-        ]
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True
-        )
+        proc = launch_soffice_listener(soffice, profile, port)
 
     try:
-        if proc is not None and not wait_port(port):
+        # 按需预读：关闭缓存回填时不再读取数值视图，关闭字体重写时不做字体判定；
+        # 只扫描会被导出的工作表，避免为未选中的大表付出扫描成本。
+        t_phase = time.perf_counter()
+        pre_diag = {}
+        header_info, cache_map, font_overrides = analyze_source(
+            export_src,
+            need_cache=not args.no_cache_fallback,
+            need_fonts=not getattr(args, "no_font_fix", False),
+            need_titles=not getattr(args, "no_merge", False),
+            sheets_spec=getattr(args, "sheets", "") or "",
+            exclude_spec=getattr(args, "exclude_sheets", "") or "",
+            skip_hidden=bool(getattr(args, "skip_hidden", False)),
+            diagnostics=pre_diag,
+        )
+        timings["analyze"] = round(time.perf_counter() - t_phase, 3)
+        _vprint("  [verbose] 预读分析 %.2fs" % timings["analyze"])
+        if pre_diag.get("error"):
+            print("  [warn] 源文件预读失败：%s" % pre_diag["error"])
+            print("  将跳过公式缓存回填与字体纠偏，直接由 LibreOffice 导出。")
+        elif pre_diag.get("warning"):
+            print("  [提示] %s" % pre_diag["warning"])
+        if args.no_cache_fallback:
+            cache_map = {}
+
+        header_label = src.stem
+        args.file_label = header_label
+
+        # 输出布局：
+        #   默认  -> <源目录>/<原名>_PDF/  内含各分表 PDF + <原名>_合并.pdf
+        #   --outdir DIR  -> 分表放到指定文件夹
+        #   --no-split    -> 分表用临时目录，结束后清理，只留合并文件
+        if args.outdir:
+            workdir = Path(args.outdir).expanduser().resolve()
+            auto_workdir = False
+        elif args.no_split:
+            workdir = Path(tempfile.mkdtemp(prefix="xlsx2pdf_"))
+            auto_workdir = True
+        else:
+            workdir = src.parent / (src.stem + "_PDF")
+            auto_workdir = False
+        workdir.mkdir(parents=True, exist_ok=True)
+
+        # 清掉上次导出残留的分表（只匹配 NN_xxx.pdf 这一专属命名）。
+        # 默认的 <原名>_PDF 是本工具自己创建的，可以放心清理；
+        # --outdir 指向的可能是用户自己的目录，除非显式 --clean，否则不动半个别的东西。
+        if auto_workdir is False and (not args.outdir or args.clean):
+            for stale in workdir.glob("[0-9][0-9]_*.pdf"):
+                try:
+                    stale.unlink()
+                except Exception:
+                    pass
+
+        json_out = workdir / "_result.json"
+        cache_path = workdir / "_cache.json"
+        if cache_map:
+            try:
+                cache_path.write_text(
+                    json.dumps(cache_map, ensure_ascii=False), encoding="utf-8"
+                )
+            except Exception:
+                cache_path = None
+
+        font_overrides_path = None
+        fo = font_overrides or {}
+        if isinstance(fo, dict) and (fo.get("symbol") or fo.get("asian")):
+            try:
+                font_overrides_path = workdir / "_font_overrides.json"
+                font_overrides_path.write_text(json.dumps({
+                    # 由导出器根据本次字体规范化结果选择默认中文字体，避免主进程二次枚举系统字体
+                    "font": None,
+                    "symbol": fo.get("symbol") or {},
+                    "asian": fo.get("asian") or {},
+                }, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                font_overrides_path = None
+
+        sheet_overrides_path = None
+        sheet_overrides_cfg = getattr(args, "sheet_overrides", None) or {}
+        if isinstance(sheet_overrides_cfg, dict) and sheet_overrides_cfg:
+            try:
+                sheet_overrides_path = workdir / "_sheet_overrides.json"
+                sheet_overrides_path.write_text(
+                    json.dumps(sheet_overrides_cfg, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+            except Exception:
+                sheet_overrides_path = None
+
+        t_phase = time.perf_counter()
+        wait_timeout = 15.0 if shared_port else 60.0
+        if not wait_port(port, timeout=wait_timeout):
+            if shared_port:
+                raise SystemExit(
+                    "无法连接共享 LibreOffice 端口 %d。请确认已启动：\n"
+                    "  soffice --headless --accept=\"socket,host=127.0.0.1,port=%d;urp;StarOffice.ComponentContext\""
+                    % (port, port)
+                )
             raise SystemExit("LibreOffice 启动超时（端口 %d 未就绪）。" % port)
+        timings["soffice"] = round(time.perf_counter() - t_phase, 3)
+        _vprint("  [verbose] LibreOffice 就绪等待 %.2fs（与预读重叠）" % timings["soffice"])
 
         export_cmd = [
             lo_python,
@@ -1924,7 +1930,7 @@ def run_one(args):
             if _VERBOSE and not _QUIET:
                 parts = [
                     "%s=%.2fs" % (key, timings[key])
-                    for key in ("analyze", "export", "merge", "stamp", "audit", "total")
+                    for key in ("analyze", "soffice", "export", "merge", "stamp", "audit", "total")
                     if key in timings
                 ]
                 _vprint("  [verbose] 耗时：" + "，".join(parts))
@@ -2033,7 +2039,7 @@ def run_one(args):
                     proc.kill()
                 except Exception:
                     pass
-        if not args.keep_temp:
+        if not args.keep_temp and workdir is not None:
             if auto_workdir:
                 # 纯临时目录：整体删除
                 shutil.rmtree(workdir, ignore_errors=True)
@@ -2255,6 +2261,15 @@ def _join_kill_job(proc):
         ctypes.WinDLL("kernel32").AssignProcessToJobObject(job, int(proc._handle))
     except Exception:
         pass
+
+
+def should_share_soffice(args, n_files, jobs):
+    """多文件且实际单路转换时，复用同一个 LibreOffice 实例。"""
+    if n_files <= 1 or jobs > 1:
+        return False
+    if getattr(args, "soffice_port", None):
+        return False
+    return True
 
 
 def resolve_jobs(requested, n_files, has_output):
@@ -2569,12 +2584,15 @@ def main(argv=None):
     if jobs > 1:
         return run_parallel(args, files, jobs)
 
-    # --reuse-soffice：多文件共用同一个常驻 LibreOffice，省去每个文件重复启动
+    # 多文件单路转换时复用同一个常驻 LibreOffice，省去每个文件重复启动
     shared_proc = None
     shared_profile = None
     orig_port = getattr(args, "soffice_port", None)
-    if len(files) > 1 and getattr(args, "reuse_soffice", False) and not orig_port:
-        print("启动共享 LibreOffice 实例（--reuse-soffice）…")
+    if should_share_soffice(args, len(files), jobs):
+        if getattr(args, "reuse_soffice", False):
+            print("启动共享 LibreOffice 实例（--reuse-soffice）…")
+        else:
+            print("提示：顺序转换多个文件时已自动复用同一个 LibreOffice 实例。")
         try:
             shared_proc, shared_port, shared_profile = start_shared_soffice()
             args.soffice_port = shared_port
@@ -2762,7 +2780,7 @@ def convert(input_path, output=None, outdir=None, **options):
 
         shared_proc = None
         shared_profile = None
-        if len(files) > 1 and getattr(args, "reuse_soffice", False) and not orig_port:
+        if should_share_soffice(args, len(files), jobs):
             try:
                 shared_proc, shared_port, shared_profile = start_shared_soffice()
             except SystemExit as exc:

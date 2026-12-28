@@ -57,7 +57,7 @@ xlsx2pdf 免安装压缩包 使用说明
     --watermark-image logo.png 图片/Logo 水印（需 pymupdf）
     --report 报告.json         导出质量报告（字体映射/回填/审计）
     --config 配置.json         读取默认参数与分表页面覆盖
-    --jobs 2                   多文件并发数（默认自动）
+    --jobs 2                   多文件并发数（默认自动；--jobs 1 时自动复用 LibreOffice）
 
 五、常见问题
 1. 公式显示 #NAME?：

@@ -54,7 +54,8 @@ xlsx2pdf solves this workflow end to end:
   reduced by ~93%), cached font resolution, streaming zip rewrite, single-pass PDF inspection
   (`--no-audit` to skip), direct-to-file merge, `--quiet` / `--verbose` stage timings and
   line-streamed parallel progress, plus `scripts/benchmark.py --workload all --json out.json` with
-  peak RSS sampling.
+  peak RSS sampling. v1.4.1 overlaps LibreOffice startup with pre-analysis and auto-reuses one
+  LibreOffice instance for serial multi-file jobs.
 
 ## Requirements
 

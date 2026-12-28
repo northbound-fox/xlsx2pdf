@@ -5,6 +5,7 @@
     python -m unittest discover -s tests -v
 """
 
+import argparse
 import json
 import os
 import re
@@ -348,6 +349,14 @@ class LayoutAndOptionTests(unittest.TestCase):
         self.assertIsNotNone(match)
         self.assertEqual(xlsx2pdf_pkg.__version__, match.group(1))
         self.assertRegex(xlsx2pdf_pkg.__version__, r"^\d+\.\d+\.\d+$")
+
+    def test_should_share_soffice_for_serial_batches(self):
+        ns = argparse.Namespace(soffice_port=None, reuse_soffice=False)
+        self.assertFalse(xlsx2pdf.should_share_soffice(ns, 1, 1))
+        self.assertTrue(xlsx2pdf.should_share_soffice(ns, 3, 1))
+        self.assertFalse(xlsx2pdf.should_share_soffice(ns, 3, 2))
+        ns.soffice_port = 2002
+        self.assertFalse(xlsx2pdf.should_share_soffice(ns, 3, 1))
 
     def test_parse_repeat_rows(self):
         parse = xlsx2pdf._lo_export.parse_repeat_rows
