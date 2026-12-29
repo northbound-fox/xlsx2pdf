@@ -36,8 +36,8 @@ python scripts/build_release.py vX.Y.Z  # dist/xlsx2pdf-X.Y.Z.zip
 6. 可选发布 PyPI，并在发布后于全新环境从 PyPI 安装复测 `--version` 与 API 导入。
 
 ```bash
-git tag -a v1.4.0 -m "xlsx2pdf v1.4.0"
-git push origin v1.4.0
+git tag -a v1.4.1 -m "xlsx2pdf v1.4.1"
+git push origin v1.4.1
 ```
 
 ## 4. 启用 PyPI Trusted Publishing（可选）
